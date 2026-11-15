@@ -43,6 +43,7 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
                         title TEXT,
                         full_text TEXT NOT NULL,
                         len INTEGER NOT NULL,
+                        tfidf_norm DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (tfidf_norm >= 0),
                         embedding VECTOR(768)
                     )
                     """

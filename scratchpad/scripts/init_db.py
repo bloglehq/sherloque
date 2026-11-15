@@ -150,6 +150,7 @@ async def create_index_tables(engine: AsyncEngine):
                      url       TEXT,
                      title     TEXT,
                      len       INTEGER NOT NULL CHECK (len >= 0),
+                     tfidf_norm DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (tfidf_norm >= 0),
                      embedding VECTOR(768),
                      CHECK (url IS NOT NULL OR title IS NOT NULL)
                  )
