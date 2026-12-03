@@ -1,0 +1,709 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chroma Metadata Filtering</title>
+<style>
+  :root {
+    --bg: #f7f6f2;
+    --surface: #ffffff;
+    --surface-2: #f0eee8;
+    --ink: #1d1f1e;
+    --muted: #5d625f;
+    --line: #dddad1;
+    --accent: #2f5d8a;
+    --accent-soft: #e4ecf5;
+    --inc: #1f6b45;
+    --inc-soft: #dff0e5;
+    --exc: #9a4a12;
+    --exc-soft: #fbe9db;
+    --err: #a32222;
+    --err-soft: #fbe3e3;
+    --code-bg: #1f2427;
+    --code-ink: #e6e9e7;
+    --code-key: #9fd0a7;
+    --code-dim: #8c9792;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #141716;
+      --surface: #1b1f1e;
+      --surface-2: #222826;
+      --ink: #e7e9e6;
+      --muted: #a2a9a5;
+      --line: #333a37;
+      --accent: #8db7e0;
+      --accent-soft: #1f2d3b;
+      --inc: #7fd1a0;
+      --inc-soft: #183126;
+      --exc: #f0a974;
+      --exc-soft: #3a2616;
+      --err: #f08f8f;
+      --err-soft: #3b1c1c;
+      --code-bg: #0f1211;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #141716; --surface: #1b1f1e; --surface-2: #222826; --ink: #e7e9e6; --muted: #a2a9a5;
+    --line: #333a37; --accent: #8db7e0; --accent-soft: #1f2d3b; --inc: #7fd1a0; --inc-soft: #183126;
+    --exc: #f0a974; --exc-soft: #3a2616; --err: #f08f8f; --err-soft: #3b1c1c; --code-bg: #0f1211;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--sans); }
+  main { max-width: 1040px; margin: 0 auto; padding: 48px 24px 64px; }
+  h1, h2, h3 { font-family: var(--serif); font-weight: 600; letter-spacing: -0.01em; margin: 0; }
+  h1 { font-size: clamp(2.2rem, 5vw, 3.3rem); line-height: 1.05; }
+  h2 { font-size: clamp(1.5rem, 3vw, 1.95rem); line-height: 1.15; }
+  h3 { font-size: 1.15rem; line-height: 1.25; }
+  p { margin: 0 0 0.9em; }
+  a { color: var(--accent); text-underline-offset: 0.18em; }
+  code { font-family: var(--mono); font-size: 0.88em; background: var(--surface-2); padding: 0.08em 0.35em; border-radius: 4px; }
+  pre { margin: 0; font-family: var(--mono); font-size: 0.82rem; line-height: 1.55; overflow-x: auto; }
+  .prose { max-width: 70ch; }
+  .muted { color: var(--muted); }
+  .eyebrow { font: 600 0.72rem/1.3 var(--mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--accent); }
+
+  /* hero */
+  .hero { padding-bottom: 28px; border-bottom: 1px solid var(--line); }
+  .hero .eyebrow { margin-bottom: 12px; }
+  .lede { font-size: clamp(1.08rem, 2.2vw, 1.25rem); color: var(--muted); max-width: 60ch; margin-top: 16px; }
+  .lede strong { color: var(--ink); font-weight: 600; }
+
+  section { padding-top: 44px; }
+  .sec-head { display: flex; gap: 14px; align-items: baseline; margin-bottom: 14px; }
+  .num { font: 600 0.8rem var(--mono); color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 2px 9px; flex: none; }
+
+  /* pipeline */
+  .pipeline { list-style: none; padding: 0; margin: 18px 0 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; counter-reset: step; }
+  .pipeline li { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 13px 13px; font-size: 0.88rem; line-height: 1.45; }
+  .pipeline li::before { counter-increment: step; content: counter(step); display: block; font: 600 0.72rem var(--mono); color: var(--muted); margin-bottom: 4px; }
+  .pipeline li:not(:last-child)::after { content: "→"; position: absolute; right: -11px; top: 50%; transform: translateY(-50%); color: var(--muted); background: var(--bg); line-height: 1; font-size: 0.9rem; z-index: 1; }
+  .pipeline b { display: block; font-weight: 600; margin-bottom: 3px; }
+  .pipeline .where { font: 0.72rem var(--mono); color: var(--muted); display: block; margin-top: 6px; }
+
+  /* cards & code */
+  .grid-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; min-width: 0; }
+  .card h3 { margin-bottom: 8px; }
+  .code { background: var(--code-bg); color: var(--code-ink); border-radius: 10px; padding: 14px 16px; }
+  .code .k { color: var(--code-key); }
+  .code .c { color: var(--code-dim); }
+  .code-cap { font: 0.75rem var(--mono); color: var(--muted); margin: 8px 2px 0; }
+
+  table { border-collapse: collapse; width: 100%; font-size: 0.88rem; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  thead th { font: 600 0.72rem var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+  td code, th code { white-space: nowrap; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  .table-wrap table tr:last-child td { border-bottom: 0; }
+
+  /* signed set visuals */
+  .chip { display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; padding: 2px 8px; font: 600 0.78rem/1.5 var(--mono); white-space: nowrap; }
+  .chip.inc { background: var(--inc-soft); color: var(--inc); }
+  .chip.exc { background: var(--exc-soft); color: var(--exc); }
+  .algebra { font-family: var(--mono); font-size: 0.84rem; }
+  .algebra td:first-child { white-space: nowrap; }
+  .algebra .arrow { color: var(--muted); padding: 0 4px; }
+
+  .callout { border-left: 3px solid var(--exc); background: var(--exc-soft); border-radius: 0 10px 10px 0; padding: 12px 16px; margin-top: 16px; }
+  .callout b { color: var(--exc); }
+  .callout p:last-child { margin-bottom: 0; }
+
+  /* playground */
+  .play { margin-top: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+  .play-top { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); border-bottom: 1px solid var(--line); }
+  .play-input { padding: 16px 18px; border-right: 1px solid var(--line); min-width: 0; }
+  .play-data { padding: 16px 18px; min-width: 0; }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 10px; }
+  .presets button { font: 500 0.78rem var(--sans); color: var(--ink); background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 11px; cursor: pointer; }
+  .presets button:hover { border-color: var(--accent); }
+  .presets button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+  textarea { width: 100%; min-height: 168px; resize: vertical; font: 0.84rem/1.5 var(--mono); color: var(--code-ink); background: var(--code-bg); border: 0; border-radius: 10px; padding: 12px 14px; tab-size: 2; }
+  textarea:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .note { font-size: 0.82rem; color: var(--muted); margin-top: 8px; }
+  .status-line { margin-top: 10px; font: 0.8rem/1.45 var(--mono); border-radius: 8px; padding: 8px 10px; }
+  .status-line.ok { background: var(--inc-soft); color: var(--inc); }
+  .status-line.bad { background: var(--err-soft); color: var(--err); }
+
+  .records td, .records th { padding: 6px 8px; font-size: 0.8rem; }
+  .records td { font-family: var(--mono); }
+  .records tr.pass td { background: var(--inc-soft); }
+  .records tr.pass td:first-child { color: var(--inc); font-weight: 700; }
+  .records tr.fail td { color: var(--muted); }
+  .records .missing { font-style: italic; opacity: 0.7; }
+  .records .doc { font-family: var(--sans); white-space: nowrap; }
+
+  .play-bottom { padding: 16px 18px 18px; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+  .tabs button { font: 600 0.85rem var(--sans); color: var(--muted); background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; cursor: pointer; margin-bottom: -1px; }
+  .tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+  .tree-wrap { overflow-x: auto; }
+  .tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+  .tree ul { margin-left: 14px; padding-left: 16px; border-left: 1px dashed var(--line); }
+  .tree li { padding: 4px 0; }
+  .node { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+  .op { font: 700 0.72rem/1.5 var(--mono); padding: 2px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); }
+  .op.doc { background: var(--surface-2); color: var(--ink); }
+  .expr { font: 0.84rem var(--mono); }
+  .how { flex-basis: 100%; font-size: 0.78rem; color: var(--muted); padding-left: 2px; }
+  .final { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 0.9rem; }
+  .sql { background: var(--code-bg); color: var(--code-ink); border-radius: 10px; padding: 14px 16px; }
+  .sql .kw { color: #8db7e0; }
+  .sql .s { color: var(--code-key); }
+
+  /* gotchas */
+  .gotchas { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 14px; }
+  .gotchas .card p { font-size: 0.92rem; margin-bottom: 0; }
+  .gotchas .card h3 { font-family: var(--sans); font-size: 0.98rem; font-weight: 650; }
+
+  .sources { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 0.84rem; color: var(--muted); }
+  .sources ul { margin: 8px 0 0; padding-left: 18px; columns: 2; column-gap: 32px; }
+  .sources li { break-inside: avoid; margin-bottom: 3px; }
+
+  @media (max-width: 860px) {
+    .pipeline { grid-template-columns: 1fr; }
+    .pipeline li:not(:last-child)::after { content: "↓"; right: 50%; top: auto; bottom: -13px; transform: translateX(50%); }
+    .grid-2, .play-top, .gotchas { grid-template-columns: 1fr; }
+    .play-input { border-right: 0; border-bottom: 1px solid var(--line); }
+    .sources ul { columns: 1; }
+  }
+  @media (max-width: 520px) {
+    main { padding: 28px 16px 48px; }
+    .card, .play-input, .play-data, .play-bottom { padding-left: 14px; padding-right: 14px; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<header class="hero">
+  <div class="eyebrow">Chroma internals · source at de23e66</div>
+  <h1>How Chroma filters metadata</h1>
+  <p class="lede">A <code>where</code> filter is parsed into a <strong>small boolean tree</strong>. Each leaf turns into a <strong>set of record IDs</strong>, and <code>$and</code> / <code>$or</code> become set intersection and union. The vector search then only looks at IDs in the final set. Everything below expands on those three sentences.</p>
+</header>
+
+<!-- 1. Journey -->
+<section aria-labelledby="s1">
+  <div class="sec-head"><span class="num">1</span><h2 id="s1">The path a filter takes</h2></div>
+  <p class="prose">The reason the implementation is hard to find: there's very little Python. The Python client only sanity-checks the dict, then serializes it to JSON and hands it to Rust. That's true even for the local, embedded <code>chromadb</code>. All parsing and evaluation lives in the Rust crates under <code>rust/</code>.</p>
+  <ol class="pipeline">
+    <li><b>Validate shape</b>Python checks that each dict has one key, operators are known, and list operands are non-empty.<span class="where">chromadb/api/types.py · validate_where</span></li>
+    <li><b>Cross to Rust</b><code>json.dumps(where)</code> goes into the PyO3 binding as a string.<span class="where">chromadb/api/rust.py → bindings.rs</span></li>
+    <li><b>Parse to a tree</b><code>parse_where</code> builds a <code>Where</code> enum. <code>where_document</code> is parsed too and joined with an AND.<span class="where">rust/types/src/where_parsing.rs</span></li>
+    <li><b>Evaluate to IDs</b>Each leaf becomes an ID set and the tree folds them together. Locally this runs as SQLite subqueries; in distributed Chroma it runs on bitmaps.<span class="where">sqlite_metadata.rs · worker/…/filter.rs</span></li>
+    <li><b>Use the IDs</b><code>get()</code> pages through them. <code>query()</code> passes them to HNSW as an allow (or deny) list.<span class="where">frontend/…/local.rs · knn_hnsw.rs</span></li>
+  </ol>
+</section>
+
+<!-- 2. AST -->
+<section aria-labelledby="s2">
+  <div class="sec-head"><span class="num">2</span><h2 id="s2">The tree: three node types</h2></div>
+  <div class="grid-2">
+    <div>
+      <p>Everything the parser produces is one of three nodes. A <b>Composite</b> holds children. A <b>Metadata</b> leaf compares one key. A <b>Document</b> leaf matches text in the record's document. That's the reason <code>where</code> and <code>where_document</code> can be merged into a single tree.</p>
+      <p>A metadata leaf comes in one of three comparison kinds, and each kind maps to one way of looking up IDs:</p>
+      <ul style="margin:0 0 0.9em; padding-left:20px">
+        <li><b>Primitive</b>: one value with <code>= ≠ &gt; ≥ &lt; ≤</code></li>
+        <li><b>Set</b>: a list with <code>$in</code> / <code>$nin</code></li>
+        <li><b>ArrayContains</b>: <code>$contains</code> on an array-valued key</li>
+      </ul>
+    </div>
+    <div>
+      <div class="code"><pre><span class="k">pub enum</span> Where {
+    Composite(CompositeExpression), <span class="c">// $and / $or + children</span>
+    Document(DocumentExpression),   <span class="c">// #document $contains/$regex</span>
+    Metadata(MetadataExpression),   <span class="c">// key + comparison</span>
+}
+
+<span class="k">pub enum</span> MetadataComparison {
+    Primitive(PrimitiveOperator, MetadataValue),
+    Set(SetOperator, MetadataSetValue),
+    ArrayContains(ContainsOperator, MetadataValue),
+}</pre></div>
+      <p class="code-cap">rust/types/src/metadata.rs:1400, :1999 (trimmed)</p>
+    </div>
+  </div>
+
+  <h3 style="margin:22px 0 10px">How the JSON syntax maps onto the tree</h3>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>You write</th><th>Parser produces</th><th>Note</th></tr></thead>
+      <tbody>
+        <tr><td><code>{"status": "published"}</code></td><td><code>Primitive(Equal, Str)</code></td><td>Bare values are shorthand for <code>$eq</code>.</td></tr>
+        <tr><td><code>{"page": {"$gt": 10}}</code></td><td><code>Primitive(GreaterThan, Int)</code></td><td>The inner dict must hold exactly one operator.</td></tr>
+        <tr><td><code>{"status": {"$ne": "draft"}}</code></td><td><code>Primitive(NotEqual, Str)</code></td><td>Evaluated as "NOT (= draft)". See section 3.</td></tr>
+        <tr><td><code>{"lang": {"$in": ["en", "de"]}}</code></td><td><code>Set(In, Str[…])</code></td><td>The first element's type sets the list type. Mixed lists are rejected.</td></tr>
+        <tr><td><code>{"tags": {"$contains": "rust"}}</code></td><td><code>ArrayContains(Contains, Str)</code></td><td>On a metadata key, this means "the array has this element".</td></tr>
+        <tr><td><code>{"#document": {"$contains": "rust"}}</code></td><td><code>Document(Contains, "rust")</code></td><td>The magic key <code>#document</code> switches to text search.</td></tr>
+        <tr><td><code>{"$and": [ … ]}</code></td><td><code>Composite(And, children)</code></td><td>The only way to combine conditions. Each dict holds one key.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="prose muted" style="margin-top:12px; font-size:0.92rem">The parser branches on the <em>operand's JSON type</em> first and only then on the operator. As a result, a string operand only accepts <code>$eq</code>, <code>$ne</code>, <code>$contains</code>, or a regex, so there are no string ranges (<code>parse_where</code>, where_parsing.rs:184).</p>
+</section>
+
+<!-- 3. Signed sets -->
+<section aria-labelledby="s3">
+  <div class="sec-head"><span class="num">3</span><h2 id="s3">The key idea: sets that can say "everything except"</h2></div>
+  <div class="grid-2">
+    <div>
+      <p>Most leaves can be answered from an index: "which records have <code>status = published</code>?" gives a list of IDs. Negations are the awkward ones. <code>$ne</code>, <code>$nin</code> and <code>$not_contains</code> mean "<em>all</em> records except these". Answering that directly requires the full list of IDs in the collection, which can be large.</p>
+      <p>The distributed engine avoids that with a two-variant set, <code>SignedRoaringBitmap</code>:</p>
+      <p><span class="chip inc">Include {a1, c3}</span> means exactly these IDs.<br>
+         <span class="chip exc">Exclude {b2}</span> means every ID except these.</p>
+      <p>A negated leaf runs the positive lookup and flips the label: <code>$ne</code> becomes <code>Exclude(lookup(=))</code>. AND and OR work on the labels with plain set operations, and the full ID list only comes into play once, at the end, if the result is still an <span class="chip exc">Exclude</span>.</p>
+    </div>
+    <div>
+      <div class="table-wrap">
+        <table class="algebra">
+          <thead><tr><th>Left · Right</th><th>AND</th><th>OR</th></tr></thead>
+          <tbody>
+            <tr><td><span class="chip inc">I a</span> · <span class="chip inc">I b</span></td><td>I (a ∩ b)</td><td>I (a ∪ b)</td></tr>
+            <tr><td><span class="chip inc">I a</span> · <span class="chip exc">E b</span></td><td>I (a − b)</td><td>E (b − a)</td></tr>
+            <tr><td><span class="chip exc">E a</span> · <span class="chip inc">I b</span></td><td>I (b − a)</td><td>E (a − b)</td></tr>
+            <tr><td><span class="chip exc">E a</span> · <span class="chip exc">E b</span></td><td>E (a ∪ b)</td><td>E (a ∩ b)</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="code-cap">rust/types/src/signed_rbm.rs:61 · identities: full = E ∅, empty = I ∅</p>
+      <div class="code" style="margin-top:12px"><pre><span class="c">// worker/…/operators/filter.rs:580 (trimmed)</span>
+PrimitiveOperator::NotEqual =&gt; SignedRoaringBitmap::<span class="k">Exclude</span>(
+    provider.filter_by_metadata(key, value, &amp;<span class="k">Equal</span>)
+),
+SetOperator::NotIn =&gt; children  <span class="c">// one Exclude per value</span>
+    .fold(SignedRoaringBitmap::full(), BitAnd::bitand),
+BooleanOperator::And =&gt; children
+    .fold(SignedRoaringBitmap::full(), BitAnd::bitand),
+BooleanOperator::Or  =&gt; children
+    .fold(SignedRoaringBitmap::empty(), BitOr::bitor),</pre></div>
+    </div>
+  </div>
+  <div class="callout prose">
+    <p><b>Consequence:</b> because <code>$ne</code> is "not in the set of records where key = value", <strong>a record that doesn't have the key at all passes</strong>. <code>{"status": {"$ne": "draft"}}</code> returns records with no <code>status</code>. The SQLite path does the same with <code>id NOT IN (subquery)</code>. Try the "$ne + missing key" preset below and watch record <code>d4</code>.</p>
+  </div>
+</section>
+
+<!-- 4. Playground -->
+<section aria-labelledby="s4">
+  <div class="sec-head"><span class="num">4</span><h2 id="s4">Playground: parse and evaluate a filter</h2></div>
+  <p class="prose">This is a small JavaScript copy of the parser and signed-set evaluator, run over six sample records. Edit the JSON or pick a preset. Each node in the tree shows the set it evaluates to, and the SQL tab shows the query the local engine would build for the same tree.</p>
+
+  <div class="play">
+    <div class="play-top">
+      <div class="play-input">
+        <label class="eyebrow" for="where-input">where =</label>
+        <div class="presets" role="group" aria-label="Preset filters" id="presets"></div>
+        <textarea id="where-input" spellcheck="false" autocomplete="off" aria-describedby="parse-status"></textarea>
+        <div id="parse-status" class="status-line ok" role="status" aria-live="polite"></div>
+      </div>
+      <div class="play-data">
+        <div class="eyebrow" style="margin-bottom:8px">Sample collection</div>
+        <div class="table-wrap">
+          <table class="records" id="records">
+            <thead><tr><th>id</th><th>status</th><th>page</th><th>tags</th><th>document</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="note">Green rows are in the final result. <code>d4</code> has no <code>status</code> key.</p>
+      </div>
+    </div>
+    <div class="play-bottom">
+      <div class="tabs" role="tablist" aria-label="Evaluation view">
+        <button role="tab" id="tab-tree" aria-selected="true" aria-controls="panel-tree">Signed-set tree</button>
+        <button role="tab" id="tab-sql" aria-selected="false" aria-controls="panel-sql" tabindex="-1">Local SQL</button>
+      </div>
+      <div role="tabpanel" id="panel-tree" aria-labelledby="tab-tree">
+        <div class="tree-wrap"><ul class="tree" id="tree"></ul></div>
+        <div class="final" id="final"></div>
+      </div>
+      <div role="tabpanel" id="panel-sql" aria-labelledby="tab-sql" hidden>
+        <div class="sql"><pre id="sql"></pre></div>
+        <p class="note">Simplified from <code>IntoSqliteExpr</code> in sqlite_metadata.rs. The real code also starts each AND/OR fold from a literal <code>TRUE</code>/<code>FALSE</code> and scopes the outer query to the collection's segment.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 5. Leaves -> IDs -->
+<section aria-labelledby="s5">
+  <div class="sec-head"><span class="num">5</span><h2 id="s5">How a leaf actually gets its IDs</h2></div>
+  <p class="prose">The tree and the AND/OR folding are the same in both engines. What differs is how one leaf, such as <code>page &gt; 10</code>, turns into IDs. This is the only storage detail you need:</p>
+  <div class="grid-2">
+    <article class="card">
+      <div class="eyebrow">Local · embedded / <code>PersistentClient</code></div>
+      <h3 style="margin-top:6px">One SQL subquery per leaf</h3>
+      <p>Metadata is stored one row per (record, key), with a separate column for each type: <code>string_value</code>, <code>int_value</code>, <code>float_value</code>, <code>bool_value</code>. A leaf becomes:</p>
+      <div class="code"><pre>id <span class="k">IN</span> (<span class="k">SELECT</span> id <span class="k">FROM</span> embedding_metadata
+        <span class="k">WHERE</span> key = 'page' <span class="k">AND</span> int_value &gt; 10)</pre></div>
+      <p style="margin-top:12px">Negations become <code>NOT IN</code>, and Composites become SQL <code>AND</code>/<code>OR</code>, so SQLite's planner does the set math. Two details:</p>
+      <ul style="padding-left:20px; margin:0">
+        <li>Numbers query <em>both</em> the int and float columns and <code>UNION</code> them, so <code>3</code> matches <code>3.0</code> (sqlite_metadata.rs:592).</li>
+        <li><code>#document $contains</code> becomes <code>LIKE '%…%'</code> on a full-text table, and <code>$regex</code> becomes <code>REGEXP</code>.</li>
+      </ul>
+    </article>
+    <article class="card">
+      <div class="eyebrow">Distributed · Chroma Cloud / query workers</div>
+      <h3 style="margin-top:6px">One bitmap lookup per leaf</h3>
+      <p>Each value type has an inverted index: <code>key → sorted values → bitmap of IDs</code>. Equality is a single lookup. A range like <code>&gt; 10</code> walks the sorted values from 10 up and ORs their bitmaps together. Arrays are stored "exploded" (one entry per element), so <code>$contains</code> is just an equality lookup.</p>
+      <p>Recent writes that haven't been compacted into the index yet are kept in an in-memory copy with the same shape. The filter is evaluated against both:</p>
+      <div class="code"><pre>log_ids     = where.eval(log)
+compact_ids = where.eval(index)
+            &amp; <span class="k">Exclude</span>(ids_touched_by_log)</pre></div>
+      <p style="margin-top:12px; margin-bottom:0">Any record changed in the log is removed from the index answer, so a stale index entry can't leak through (filter.rs:846).</p>
+    </article>
+  </div>
+</section>
+
+<!-- 6. Handoff to vector search -->
+<section aria-labelledby="s6">
+  <div class="sec-head"><span class="num">6</span><h2 id="s6">Handing the IDs to vector search</h2></div>
+  <div class="grid-2">
+    <div>
+      <p><b><code>get()</code></b> uses the ID set directly: matching rows, ordered by internal ID, with <code>offset</code> and <code>limit</code> applied in SQL.</p>
+      <p><b><code>query()</code></b> is <em>pre-filtered</em>. The filter runs first, and the nearest-neighbor search is restricted to the result. Chroma does not fetch the top-k and then discard non-matching rows.</p>
+      <ul style="padding-left:20px">
+        <li><b>Local:</b> the filter runs as a full <code>get()</code> with no limit. Each matching user ID is mapped to its HNSW label, and that list is passed as <code>allowed_ids</code>. An empty match returns early without touching HNSW (local.rs:220).</li>
+        <li><b>Distributed:</b> the signed set maps neatly onto HNSW. <span class="chip inc">Include</span> becomes an allow list and <span class="chip exc">Exclude</span> becomes a deny list, so a broad <code>$ne</code> never has to be expanded into every ID (knn_hnsw.rs:39). Uncompacted log records are brute-forced against <code>log_ids</code>, and the two result lists are merged.</li>
+      </ul>
+      <p class="muted" style="font-size:0.9rem">The allow and deny lists are checked inside Chroma's hnswlib fork as the graph search collects results. That code is C++ and lives outside this repo.</p>
+    </div>
+    <div>
+      <div class="code"><pre><span class="c">// worker/…/operators/knn_hnsw.rs:39</span>
+<span class="k">let</span> (allowed, disallowed) = <span class="k">match</span> compact_offset_ids {
+    Include(rbm) <span class="k">if</span> rbm.is_empty() =&gt; <span class="k">return</span> Ok(empty),
+    Include(rbm) =&gt; (rbm.to_vec(), vec![]),
+    Exclude(rbm) =&gt; (vec![], rbm.to_vec()),
+};
+hnsw.query(embedding, k, &amp;allowed, &amp;disallowed)</pre></div>
+      <p class="code-cap">Trimmed. The real code maps u32 offsets to usize.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 7. Gotchas + sherloque -->
+<section aria-labelledby="s7">
+  <div class="sec-head"><span class="num">7</span><h2 id="s7">Behaviour worth knowing, and what to borrow for sherloque</h2></div>
+  <div class="gotchas">
+    <div class="card"><h3>Negation includes missing keys</h3><p><code>$ne</code>, <code>$nin</code>, <code>$not_contains</code> all match records that lack the key. If you want "has status and it isn't draft", you have to say so explicitly.</p></div>
+    <div class="card"><h3>One condition per dict</h3><p><code>{"a": 1, "b": 2}</code> is rejected. Both Python and Rust require exactly one key per dict, so wrap multiple conditions in <code>$and</code>. Python also requires at least two children per <code>$and</code>/<code>$or</code>.</p></div>
+    <div class="card"><h3>Order operators only work on numbers</h3><p><code>$gt</code>/<code>$lt</code> on a string operand is a parse error. There's no lexical comparison of strings and no dates. Store timestamps as numbers.</p></div>
+    <div class="card"><h3>Sherloque: decide the negation semantics</h3><p>When you compile this to Postgres, <code>metadata-&gt;&gt;'status' &lt;&gt; 'draft'</code> is <code>NULL</code> for a missing key, so the row is <em>dropped</em>. That's the opposite of Chroma. Pick one behaviour on purpose and test it.</p></div>
+    <div class="card"><h3>Sherloque: keep parser and evaluator apart</h3><p>Chroma runs two very different backends off one <code>Where</code> tree. Your <code>metadata_filtering.py</code> can do the same: parse the dict into a tiny tree, then have a separate <code>to_sql()</code> step.</p></div>
+    <div class="card"><h3>Sherloque: pre- vs post-filter</h3><p>Chroma restricts HNSW to the eligible IDs up front. A pgvector HNSW scan with a <code>WHERE</code> clause filters the candidates the index returns, so a selective filter can return fewer than k rows. Look at pgvector's iterative index scans, or run an exact scan when the filter is very selective.</p></div>
+  </div>
+</section>
+
+<footer class="sources">
+  <div class="eyebrow" style="color:var(--muted)">Sources · chroma-core/chroma @ de23e66</div>
+  <ul>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/chromadb/api/types.py#L1186">Python validate_where</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/types/src/where_parsing.rs#L74-L98">where + where_document merge</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/types/src/where_parsing.rs#L184">parse_where</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/types/src/metadata.rs#L1400">Where enum</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/types/src/signed_rbm.rs#L30-L84">SignedRoaringBitmap</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/worker/src/execution/operators/filter.rs#L580-L709">Bitmap evaluator</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/worker/src/execution/operators/filter.rs#L846-L876">Log vs compacted reconciliation</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/segment/src/sqlite_metadata.rs#L655-L880">SQLite evaluator</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/segment/src/sqlite_metadata.rs#L994-L1035">SQLite get()</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/frontend/src/executor/local.rs#L201-L290">Local KNN prefilter</a></li>
+    <li><a href="https://github.com/chroma-core/chroma/blob/de23e66316caa9edbc571427c9d9e617a8abf458/rust/worker/src/execution/operators/knn_hnsw.rs#L39-L62">Distributed HNSW allow/deny</a></li>
+  </ul>
+</footer>
+
+</main>
+<script>
+(() => {
+  const RECORDS = [
+    { id: "a1", status: "published", page: 14, tags: ["rust", "db"], doc: "Rust tips for embedded databases" },
+    { id: "b2", status: "draft",     page: 20, tags: ["python"],     doc: "Python async patterns" },
+    { id: "c3", status: "published", page: 8,  tags: ["rust"],       doc: "Borrow checker explained" },
+    { id: "d4",                       page: 31, tags: [],             doc: "Untitled notes on Rust and SQL" },
+    { id: "e5", status: "published", page: 25, tags: ["db"],         doc: "Indexing with bitmaps" },
+    { id: "f6", status: "archived",  page: 3,  tags: ["python", "db"], doc: "Old SQLite migration guide" },
+  ];
+  const ALL = RECORDS.map(r => r.id);
+
+  const PRESETS = [
+    { label: "shorthand eq", value: { status: "published" } },
+    { label: "$and range", value: { $and: [{ status: "published" }, { page: { $gt: 10 } }] } },
+    { label: "$ne + missing key", value: { status: { $ne: "draft" } } },
+    { label: "$nin & $gte", value: { $and: [{ status: { $nin: ["draft", "archived"] } }, { page: { $gte: 10 } }] } },
+    { label: "$or + array $contains", value: { $or: [{ page: { $lt: 5 } }, { tags: { $contains: "rust" } }] } },
+    { label: "with #document", value: { $and: [{ "#document": { $contains: "Rust" } }, { tags: { $not_contains: "db" } }] } },
+    { label: "invalid: two keys", value: { status: "published", page: 14 } },
+    { label: "invalid: string $gt", value: { status: { $gt: "a" } } },
+  ];
+
+  // ---------- parser (mirrors where_parsing.rs + validate_where) ----------
+  class ParseError extends Error {}
+  const fail = msg => { throw new ParseError(msg); };
+  const typeOf = v => typeof v === "string" ? "str" : typeof v === "boolean" ? "bool" : typeof v === "number" ? (Number.isInteger(v) ? "int" : "float") : null;
+  const sameKind = (a, b) => typeOf(a) === typeOf(b) || (typeof a === "number" && typeof b === "number");
+
+  function parse(json, depth = 0) {
+    if (depth > 64) fail("nesting deeper than 64 levels");
+    if (json === null || typeof json !== "object" || Array.isArray(json)) fail("each where clause must be an object");
+    const keys = Object.keys(json);
+    if (keys.length !== 1) fail(`expected exactly one key per object, got ${keys.length}. Wrap several conditions in $and`);
+    const key = keys[0], value = json[key];
+
+    if (key === "$and" || key === "$or") {
+      if (!Array.isArray(value)) fail(`${key} needs a list`);
+      if (value.length < 2) fail(`${key} needs at least two children (Python check)`);
+      return { kind: "composite", op: key === "$and" ? "AND" : "OR", children: value.map(c => parse(c, depth + 1)) };
+    }
+    if (key.startsWith("$")) fail(`"${key}" can't be a top-level key; operators go inside {"field": {...}}`);
+
+    if (["string", "number", "boolean"].includes(typeof value)) {
+      if (key === "#document") fail(`#document needs an operator, e.g. {"#document": {"$contains": "..."}}`);
+      return { kind: "meta", key, cmp: "prim", op: "$eq", val: value, sugar: true };
+    }
+    if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`unsupported value for "${key}"`);
+    const ops = Object.keys(value);
+    if (ops.length !== 1) fail(`operator object for "${key}" must have exactly one operator`);
+    const op = ops[0], operand = value[op];
+
+    if (Array.isArray(operand)) {
+      if (op !== "$in" && op !== "$nin") fail(`a list operand only works with $in / $nin, not ${op}`);
+      if (operand.length === 0) fail(`${op} list must be non-empty`);
+      if (!typeOf(operand[0])) fail(`${op} list must hold str/int/float/bool`);
+      if (!operand.every(x => sameKind(x, operand[0]))) fail(`${op} list must be one type (decided by the first element)`);
+      return { kind: "meta", key, cmp: "set", op, vals: operand };
+    }
+    const t = typeOf(operand);
+    if (!t) fail(`unsupported operand for ${op}`);
+    if (op === "$contains" || op === "$not_contains") {
+      if (key === "#document") {
+        if (t !== "str") fail("#document $contains needs a string");
+        return { kind: "doc", op, pattern: operand };
+      }
+      return { kind: "meta", key, cmp: "arr", op, val: operand };
+    }
+    if (op === "$regex" || op === "$not_regex") {
+      if (key !== "#document") fail(`${op} only works on "#document"`);
+      if (t !== "str") fail(`${op} needs a string pattern`);
+      try { new RegExp(operand); } catch { fail("invalid regex"); }
+      return { kind: "doc", op, pattern: operand };
+    }
+    if (key === "#document") fail(`#document supports $contains, $not_contains, $regex, $not_regex`);
+    const allowed = (t === "str" || t === "bool") ? ["$eq", "$ne"] : ["$eq", "$ne", "$gt", "$gte", "$lt", "$lte"];
+    if (!allowed.includes(op)) fail(`a ${t === "str" ? "string" : t} operand only supports ${allowed.join(", ")}${t === "str" ? ", $in, $nin, $contains" : ""}; got ${op}`);
+    return { kind: "meta", key, cmp: "prim", op, val: operand };
+  }
+
+  // ---------- signed sets ----------
+  const I = ids => ({ sign: "I", ids: new Set(ids) });
+  const E = ids => ({ sign: "E", ids: new Set(ids) });
+  const inter = (a, b) => [...a].filter(x => b.has(x));
+  const union = (a, b) => [...new Set([...a, ...b])];
+  const minus = (a, b) => [...a].filter(x => !b.has(x));
+  function and(a, b) {
+    if (a.sign === "I" && b.sign === "I") return I(inter(a.ids, b.ids));
+    if (a.sign === "I" && b.sign === "E") return I(minus(a.ids, b.ids));
+    if (a.sign === "E" && b.sign === "I") return I(minus(b.ids, a.ids));
+    return E(union(a.ids, b.ids));
+  }
+  function or(a, b) {
+    if (a.sign === "I" && b.sign === "I") return I(union(a.ids, b.ids));
+    if (a.sign === "I" && b.sign === "E") return E(minus(b.ids, a.ids));
+    if (a.sign === "E" && b.sign === "I") return E(minus(a.ids, b.ids));
+    return E(inter(a.ids, b.ids));
+  }
+  const materialize = s => s.sign === "I" ? ALL.filter(id => s.ids.has(id)) : ALL.filter(id => !s.ids.has(id));
+
+  const scalarMatch = (rec, key, op, v) => {
+    const x = rec[key];
+    if (x === undefined || Array.isArray(x)) return false;
+    if (typeof v === "number") {
+      if (typeof x !== "number") return false;
+      return op === "$eq" ? x === v : op === "$gt" ? x > v : op === "$gte" ? x >= v : op === "$lt" ? x < v : x <= v;
+    }
+    return x === v;
+  };
+  const ids = pred => RECORDS.filter(pred).map(r => r.id);
+  const fmt = v => JSON.stringify(v);
+
+  function evaluate(n) {
+    if (n.kind === "composite") {
+      n.children.forEach(evaluate);
+      n.result = n.children.map(c => c.result).reduce(n.op === "AND" ? and : or, n.op === "AND" ? E([]) : I([]));
+      n.how = n.op === "AND" ? "fold children with AND, starting from full (E ∅)" : "fold children with OR, starting from empty (I ∅)";
+      return;
+    }
+    if (n.kind === "doc") {
+      const re = n.op.includes("regex") ? new RegExp(n.pattern) : null;
+      const hit = ids(r => re ? re.test(r.doc) : r.doc.includes(n.pattern));
+      const neg = n.op.startsWith("$not");
+      n.result = neg ? E(hit) : I(hit);
+      n.how = `${re ? "regex match" : "substring search"} over documents${neg ? ", then flip to Exclude" : ""}`;
+      return;
+    }
+    if (n.cmp === "prim") {
+      if (n.op === "$ne") {
+        n.result = E(ids(r => scalarMatch(r, n.key, "$eq", n.val)));
+        n.how = `look up ${n.key} = ${fmt(n.val)}, then label it Exclude`;
+      } else {
+        n.result = I(ids(r => scalarMatch(r, n.key, n.op, n.val)));
+        n.how = n.op === "$eq" ? `one index lookup: ${n.key} = ${fmt(n.val)}${n.sugar ? " (shorthand for $eq)" : ""}`
+                               : `range scan over sorted ${n.key} values, OR the bitmaps`;
+      }
+      return;
+    }
+    if (n.cmp === "set") {
+      const parts = n.vals.map(v => ids(r => scalarMatch(r, n.key, "$eq", v)));
+      if (n.op === "$in") { n.result = parts.map(I).reduce(or, I([])); n.how = `${n.vals.length} lookups, OR of Include sets`; }
+      else { n.result = parts.map(E).reduce(and, E([])); n.how = `${n.vals.length} lookups, AND of Exclude sets = Exclude(union)`; }
+      return;
+    }
+    if (n.cmp === "arr") {
+      const hit = ids(r => Array.isArray(r[n.key]) && r[n.key].includes(n.val));
+      n.result = n.op === "$contains" ? I(hit) : E(hit);
+      n.how = `arrays are indexed per element, so this is an equality lookup${n.op === "$not_contains" ? ", then flip to Exclude" : ""}`;
+    }
+  }
+
+  // ---------- rendering ----------
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const OPSYM = { $eq: "=", $ne: "≠", $gt: ">", $gte: "≥", $lt: "<", $lte: "≤", $in: "∈", $nin: "∉", $contains: "contains", $not_contains: "not contains", $regex: "regex", $not_regex: "not regex" };
+  const chip = s => {
+    const list = [...s.ids].sort().join(", ");
+    return `<span class="chip ${s.sign === "I" ? "inc" : "exc"}">${s.sign === "I" ? "Include" : "Exclude"} {${esc(list) || "∅"}}</span>`;
+  };
+  function label(n) {
+    if (n.kind === "composite") return `<span class="op">${n.op}</span>`;
+    if (n.kind === "doc") return `<span class="op doc">Document</span><span class="expr">#document ${esc(OPSYM[n.op])} ${esc(fmt(n.pattern))}</span>`;
+    const kind = { prim: "Primitive", set: "Set", arr: "ArrayContains" }[n.cmp];
+    const rhs = n.cmp === "set" ? esc(fmt(n.vals)) : esc(fmt(n.val));
+    return `<span class="op">${kind}</span><span class="expr">${esc(n.key)} ${esc(OPSYM[n.op])} ${rhs}</span>`;
+  }
+  function renderTree(n) {
+    const kids = n.kind === "composite" ? `<ul>${n.children.map(renderTree).join("")}</ul>` : "";
+    return `<li><div class="node">${label(n)}${chip(n.result)}<span class="how">${esc(n.how)}</span></div>${kids}</li>`;
+  }
+
+  // simplified SQLite translation
+  const q = v => typeof v === "string" ? `<span class="s">'${esc(v.replace(/'/g, "''"))}'</span>` : esc(String(v));
+  const KW = s => `<span class="kw">${s}</span>`;
+  const col = v => typeof v === "string" ? "string_value" : typeof v === "boolean" ? "bool_value" : "int_value";
+  const SQLOP = { $eq: "=", $ne: "=", $gt: ">", $gte: ">=", $lt: "<", $lte: "<=" };
+  function sub(table, key, cond) { return `(${KW("SELECT")} id ${KW("FROM")} ${table} ${KW("WHERE")} key = ${q(key)} ${KW("AND")} ${cond})`; }
+  function sql(n, ind) {
+    const pad = "  ".repeat(ind);
+    if (n.kind === "composite") {
+      return `${pad}(\n${n.children.map(c => sql(c, ind + 1)).join(`\n${pad}  ${KW(n.op)}\n`)}\n${pad})`;
+    }
+    if (n.kind === "doc") {
+      const neg = n.op.startsWith("$not");
+      const cond = n.op.includes("regex") ? `string_value ${KW("REGEXP")} ${q(n.pattern)}` : `string_value ${KW("LIKE")} ${q("%" + n.pattern + "%")}`;
+      return `${pad}id ${neg ? KW("NOT IN") : KW("IN")} (${KW("SELECT")} rowid ${KW("FROM")} embedding_fulltext_search ${KW("WHERE")} ${cond})`;
+    }
+    if (n.cmp === "arr") {
+      return `${pad}id ${n.op === "$contains" ? KW("IN") : KW("NOT IN")} ${sub("embedding_metadata_array", n.key, `${col(n.val)} = ${q(n.val)}`)}`;
+    }
+    if (n.cmp === "set") {
+      const list = n.vals.map(q).join(", ");
+      const inOp = n.op === "$in" ? KW("IN") : KW("NOT IN");
+      const first = `${pad}id ${inOp} ${sub("embedding_metadata", n.key, `${col(n.vals[0])} ${KW("IN")} (${list})`)}`;
+      if (typeof n.vals[0] === "number") {
+        const joiner = n.op === "$in" ? KW("OR") : KW("AND");
+        return `${pad}(\n  ${first}\n${pad}  ${joiner} id ${inOp} ${sub("embedding_metadata", n.key, `float_value ${KW("IN")} (${list})`)}\n${pad})`;
+      }
+      return first;
+    }
+    const inOp = n.op === "$ne" ? KW("NOT IN") : KW("IN");
+    if (typeof n.val === "number") {
+      const o = esc(SQLOP[n.op]);
+      return `${pad}id ${inOp} (${KW("SELECT")} id ${KW("FROM")} embedding_metadata ${KW("WHERE")} key = ${q(n.key)} ${KW("AND")} int_value ${o} ${n.val}\n${pad}        ${KW("UNION")} ${KW("SELECT")} id ${KW("FROM")} embedding_metadata ${KW("WHERE")} key = ${q(n.key)} ${KW("AND")} float_value ${o} ${n.val})`;
+    }
+    return `${pad}id ${inOp} ${sub("embedding_metadata", n.key, `${col(n.val)} = ${q(n.val)}`)}`;
+  }
+
+  // ---------- wiring ----------
+  const input = document.getElementById("where-input");
+  const status = document.getElementById("parse-status");
+  const treeEl = document.getElementById("tree");
+  const finalEl = document.getElementById("final");
+  const sqlEl = document.getElementById("sql");
+  const tbody = document.querySelector("#records tbody");
+  const presetsEl = document.getElementById("presets");
+
+  function renderRecords(pass) {
+    tbody.innerHTML = RECORDS.map(r => {
+      const cls = pass === null ? "" : pass.has(r.id) ? "pass" : "fail";
+      const st = r.status === undefined ? `<span class="missing">—</span>` : esc(r.status);
+      return `<tr class="${cls}"><td>${r.id}</td><td>${st}</td><td>${r.page}</td><td>${esc(JSON.stringify(r.tags))}</td><td class="doc">${esc(r.doc)}</td></tr>`;
+    }).join("");
+  }
+
+  function run() {
+    let json;
+    try { json = JSON.parse(input.value); }
+    catch { return showError("Not valid JSON"); }
+    let tree;
+    try { tree = parse(json); }
+    catch (e) { if (e instanceof ParseError) return showError(e.message); throw e; }
+    evaluate(tree);
+    const final = materialize(tree.result);
+    status.className = "status-line ok";
+    status.textContent = "Parsed into a Where tree";
+    treeEl.innerHTML = renderTree(tree);
+    const expanded = tree.result.sign === "E"
+      ? `Root is an Exclude, so it gets expanded against all IDs only now: {${ALL.join(", ")}} − {${[...tree.result.ids].sort().join(", ") || "∅"}}`
+      : "Root is an Include, so no full ID list was needed";
+    finalEl.innerHTML = `<strong>Eligible IDs:</strong> ${final.length ? final.map(id => `<span class="chip inc">${id}</span>`).join(" ") : `<span class="muted">none</span>`}<span class="muted" style="font-size:0.84rem">${esc(expanded)}</span>`;
+    sqlEl.innerHTML = `${KW("SELECT")} id, embedding_id ${KW("FROM")} embeddings\n${KW("WHERE")}\n${sql(tree, 1)}\n${KW("ORDER BY")} id ${KW("LIMIT")} ? ${KW("OFFSET")} ?`;
+    renderRecords(new Set(final));
+  }
+
+  function showError(msg) {
+    status.className = "status-line bad";
+    status.textContent = `Invalid where clause: ${msg}`;
+    treeEl.innerHTML = "";
+    finalEl.innerHTML = `<span class="muted">Chroma raises a ValueError (Python check) or InvalidArgument (Rust parser) before any lookup runs.</span>`;
+    sqlEl.textContent = "-- no query: parsing failed";
+    renderRecords(null);
+  }
+
+  PRESETS.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = p.label;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", () => select(i));
+    presetsEl.appendChild(b);
+  });
+  function select(i) {
+    [...presetsEl.children].forEach((b, j) => b.setAttribute("aria-pressed", String(i === j)));
+    input.value = JSON.stringify(PRESETS[i].value, null, 2);
+    run();
+  }
+  input.addEventListener("input", () => {
+    [...presetsEl.children].forEach(b => b.setAttribute("aria-pressed", "false"));
+    run();
+  });
+
+  // tabs
+  const tabs = [document.getElementById("tab-tree"), document.getElementById("tab-sql")];
+  const panels = [document.getElementById("panel-tree"), document.getElementById("panel-sql")];
+  function activate(i, focus) {
+    tabs.forEach((t, j) => { t.setAttribute("aria-selected", String(i === j)); t.tabIndex = i === j ? 0 : -1; panels[j].hidden = i !== j; });
+    if (focus) tabs[i].focus();
+  }
+  tabs.forEach((t, i) => {
+    t.addEventListener("click", () => activate(i));
+    t.addEventListener("keydown", e => {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); activate((i + 1) % 2, true); }
+    });
+  });
+
+  select(1);
+})();
+</script>
+</body>
+</html>
