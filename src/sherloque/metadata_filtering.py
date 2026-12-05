@@ -1,20 +1,16 @@
-# metadata is a flat json of kv pairs. keys are strings, values can be strings or numbers.
-# each retrieve function can filter on more than 1 metadata field.
-# multiple fields and conditions on them can be composed.
-#
-# General syntax format https://docs.trychroma.com/docs/querying-collections/metadata-filtering:
-# ```
-# "$and": [
-#      {
-#          "field_name": value (str, int, bool) (default op: $eq)
-#          OR
-#          "field_name": {
-#              "operator" ($eq, $ge, $gte, etc.): value
-#          }
-#      }
-# ]
-# ```
-#
+"""ChromaDB-style metadata filters, parsed into a backend-agnostic tree.
+
+Grammar (https://docs.trychroma.com/docs/querying-collections/metadata-filtering):
+
+    filter    := {"$and": [filter, filter, ...]}
+               | {"$or":  [filter, filter, ...]}
+               | {field: value}                      # shorthand for $eq
+               | {field: {operator: value}}
+    operator  := "$eq" | "$gt" | "$gte" | "$lt" | "$lte"
+    value     := str | int | float | bool            # ordering operators: int | float only
+
+Every dict holds exactly one key, and $and / $or need at least two children.
+"""
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -33,25 +29,20 @@ class PrimitiveOperatorEnum(StrEnum):
     LTE = "lte"
 
 
-class InvalidMetadataFilterSyntaxError(ValueError):
-    pass
+class InvalidMetadataFilterError(ValueError):
+    """Base class for every error raised while parsing a metadata filter."""
 
 
-class InvalidMetadataFilterOperatorTypeError(TypeError):
-    pass
+class InvalidMetadataFilterSyntaxError(InvalidMetadataFilterError):
+    """The filter has the wrong shape: bad keys, unknown operators, wrong arity."""
 
 
-OPERATOR_MAP = {
-    "$eq": PrimitiveOperatorEnum.EQ,
-    "$lt": PrimitiveOperatorEnum.LT,
-    "$lte": PrimitiveOperatorEnum.LTE,
-    "$gt": PrimitiveOperatorEnum.GT,
-    "$gte": PrimitiveOperatorEnum.GTE,
-}
+class InvalidMetadataFilterTypeError(InvalidMetadataFilterError, TypeError):
+    """A part of the filter has the wrong Python type."""
 
-VALID_LOGICAL_OPERATORS = ("$and", "$or")
 
 type MetadataFilterTreeNode = CompositeMetadataFilterNode | PrimitiveMetadataFilterNode
+type MetadataValue = str | int | float | bool
 
 
 @dataclass(frozen=True)
@@ -63,109 +54,149 @@ class CompositeMetadataFilterNode:
 @dataclass(frozen=True)
 class PrimitiveMetadataFilterNode:
     key: str
-    value: str | int | float | bool
+    value: MetadataValue
     operator: PrimitiveOperatorEnum
 
 
-def pnode(
-    key: str,
-    value: str | float | bool,
-    op: PrimitiveOperatorEnum = PrimitiveOperatorEnum.EQ,
-) -> MetadataFilterTreeNode:
-    return PrimitiveMetadataFilterNode(key=key, value=value, operator=op)
+COMPOSITE_OPERATORS = {
+    "$and": CompositeOperatorEnum.AND,
+    "$or": CompositeOperatorEnum.OR,
+}
+
+PRIMITIVE_OPERATORS = {
+    "$eq": PrimitiveOperatorEnum.EQ,
+    "$gt": PrimitiveOperatorEnum.GT,
+    "$gte": PrimitiveOperatorEnum.GTE,
+    "$lt": PrimitiveOperatorEnum.LT,
+    "$lte": PrimitiveOperatorEnum.LTE,
+}
+
+ORDERING_OPERATORS = frozenset(
+    {
+        PrimitiveOperatorEnum.GT,
+        PrimitiveOperatorEnum.GTE,
+        PrimitiveOperatorEnum.LT,
+        PrimitiveOperatorEnum.LTE,
+    }
+)
+
+ROOT_PATH = "where"
 
 
-def cnode(
-    op: CompositeOperatorEnum, children: tuple[MetadataFilterTreeNode, ...]
-) -> MetadataFilterTreeNode:
-    return CompositeMetadataFilterNode(operator=op, children=children)
+def parse_metadata_filter(where: dict) -> MetadataFilterTreeNode:
+    """Parse a ``where`` dict into a filter tree.
+
+    Raises an ``InvalidMetadataFilterError`` subclass whose message names the
+    path to the offending part, e.g. ``where.$or[1].page``.
+    """
+    return _parse_node(where, ROOT_PATH)
 
 
-def parse_metadata_filter(filter: dict):  # -> MetadataFilterTreeNode:
-    out = None
-    if len(filter) != 1:
-        raise InvalidMetadataFilterSyntaxError("Filter must have exactly one root key")
-    k, v = next(iter(filter.items()))
-    if k.startswith("$") and k not in VALID_LOGICAL_OPERATORS:
-        raise InvalidMetadataFilterSyntaxError(f"Root key should be one of {', '.join(o for o in VALID_LOGICAL_OPERATORS)}")
-    match k:
-        case "$and":
-            if not isinstance(v, list):
-                raise InvalidMetadataFilterOperatorTypeError(
-                    "Composite node children must be a list"
-                )
-            if not len(v) > 1:
-                raise InvalidMetadataFilterSyntaxError(
-                    "Composite node must have at least 2 children"
-                )
-            cout = []
-            for child in v:
-                cout.append(parse_metadata_filter(child))
-            out = cnode(CompositeOperatorEnum.AND, tuple(cout))
-
-        case "$or":
-            if not isinstance(v, list):
-                raise InvalidMetadataFilterOperatorTypeError(
-                    "Composite node children must be a list"
-                )
-            if not len(v) > 1:
-                raise InvalidMetadataFilterSyntaxError(
-                    "Composite node must have at least 2 children"
-                )
-            cout = []
-            for child in v:
-                cout.append(parse_metadata_filter(child))
-            out = cnode(CompositeOperatorEnum.OR, tuple(cout))
-
-        case _ if isinstance(v, dict):
-            op_str, value = next(iter(v.items()))
-
-            if op_str not in OPERATOR_MAP:
-                raise InvalidMetadataFilterSyntaxError(f"Invalid operator: {op_str}")
-            if len(v) != 1:
-                raise InvalidMetadataFilterSyntaxError("Expected exactly one operator")
-
-            # TODO: add sanity checks for each operator
-
-            return pnode(k, value, OPERATOR_MAP[op_str])
-
-        case _ if not isinstance(v, dict):
-            return pnode(k, v, PrimitiveOperatorEnum.EQ)
-
-    return out
+def _parse_node(node: object, path: str) -> MetadataFilterTreeNode:
+    key, value = _single_entry(node, path, what="a filter dict")
+    if key in COMPOSITE_OPERATORS:
+        return _parse_composite(key, value, f"{path}.{key}")
+    if key.startswith("$"):
+        raise InvalidMetadataFilterSyntaxError(
+            f"{path}: unknown logical operator {key!r}. Use one of "
+            f"{_names(COMPOSITE_OPERATORS)}, or a field name without a leading '$'"
+        )
+    return _parse_field(key, value, f"{path}.{key}")
 
 
-if __name__ == "__main__":
-    import json
-    from dataclasses import asdict
-
-    p0 = PrimitiveMetadataFilterNode(
-        key="status", value="publish", operator=PrimitiveOperatorEnum.EQ
-    )
-    p1 = PrimitiveMetadataFilterNode(
-        key="lang", value="en", operator=PrimitiveOperatorEnum.EQ
+def _parse_composite(
+    op_str: str, children: object, path: str
+) -> CompositeMetadataFilterNode:
+    if not isinstance(children, list):
+        raise InvalidMetadataFilterTypeError(
+            f"{path}: expected a list of filters, got {_type_name(children)}"
+        )
+    if len(children) < 2:
+        raise InvalidMetadataFilterSyntaxError(
+            f"{path}: expected at least 2 filters, got {len(children)}"
+        )
+    return CompositeMetadataFilterNode(
+        operator=COMPOSITE_OPERATORS[op_str],
+        children=tuple(
+            _parse_node(child, f"{path}[{i}]") for i, child in enumerate(children)
+        ),
     )
 
-    p2 = PrimitiveMetadataFilterNode(
-        key="author", value="Rowling", operator=PrimitiveOperatorEnum.EQ
-    )
 
-    c0 = CompositeMetadataFilterNode(
-        operator=CompositeOperatorEnum.AND, children=(p0, p1)
-    )
-    c1 = CompositeMetadataFilterNode(
-        operator=CompositeOperatorEnum.OR, children=(c0, p2)
-    )
+def _parse_field(key: str, spec: object, path: str) -> PrimitiveMetadataFilterNode:
+    if isinstance(spec, dict):
+        op_str, operand = _single_entry(spec, path, what="an operator dict")
+        if op_str not in PRIMITIVE_OPERATORS:
+            raise InvalidMetadataFilterSyntaxError(
+                f"{path}: unknown operator {op_str!r}. "
+                f"Use one of {_names(PRIMITIVE_OPERATORS)}"
+            )
+        op = PRIMITIVE_OPERATORS[op_str]
+        path = f"{path}.{op_str}"
+    else:
+        # {"field": value} is shorthand for {"field": {"$eq": value}}
+        op, operand = PrimitiveOperatorEnum.EQ, spec
 
-    print(json.dumps(asdict(c1), indent=4))
+    _check_operand(op, operand, path)
+    return PrimitiveMetadataFilterNode(key=key, value=operand, operator=op)
+
+
+def _check_operand(op: PrimitiveOperatorEnum, operand: object, path: str) -> None:
+    # bool is a subclass of int, so it has to be ruled out explicitly
+    is_number = isinstance(operand, (int, float)) and not isinstance(operand, bool)
+    if op in ORDERING_OPERATORS:
+        if not is_number:
+            raise InvalidMetadataFilterTypeError(
+                f"{path}: ordering operators need an int or float, "
+                f"got {_type_name(operand)}"
+            )
+    elif not isinstance(operand, (str, int, float, bool)):
+        raise InvalidMetadataFilterTypeError(
+            f"{path}: expected a str, int, float or bool value, "
+            f"got {_type_name(operand)}"
+        )
+
+
+def _single_entry(obj: object, path: str, what: str) -> tuple[str, object]:
+    """Return the only (key, value) pair of ``obj``, or raise."""
+    if not isinstance(obj, dict):
+        raise InvalidMetadataFilterTypeError(
+            f"{path}: expected {what}, got {_type_name(obj)}"
+        )
+    if len(obj) != 1:
+        found = f"got {list(obj)!r}" if obj else "got none"
+        hint = (
+            ". Combine several conditions with $and / $or"
+            if what == "a filter dict" and len(obj) > 1
+            else ""
+        )
+        raise InvalidMetadataFilterSyntaxError(
+            f"{path}: {what} must have exactly one key, {found}{hint}"
+        )
+    ((key, value),) = obj.items()
+    if not isinstance(key, str):
+        raise InvalidMetadataFilterTypeError(
+            f"{path}: keys must be strings, got {_type_name(key)} {key!r}"
+        )
+    return key, value
+
+
+def _names(operators: dict[str, object]) -> str:
+    return ", ".join(operators)
+
+
+def _type_name(value: object) -> str:
+    return "None" if value is None else type(value).__name__
 
 
 __all__ = [
     "CompositeMetadataFilterNode",
     "CompositeOperatorEnum",
-    "InvalidMetadataFilterOperatorTypeError",
+    "InvalidMetadataFilterError",
     "InvalidMetadataFilterSyntaxError",
+    "InvalidMetadataFilterTypeError",
     "MetadataFilterTreeNode",
+    "MetadataValue",
     "PrimitiveMetadataFilterNode",
     "PrimitiveOperatorEnum",
     "parse_metadata_filter",
