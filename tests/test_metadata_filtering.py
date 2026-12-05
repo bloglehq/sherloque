@@ -3,7 +3,7 @@ import unittest
 from sherloque.metadata_filtering import (
     CompositeMetadataFilterNode,
     CompositeOperatorEnum,
-    InvalidMetadataFilterOperatorTypeError,
+    InvalidMetadataFilterError,
     InvalidMetadataFilterSyntaxError,
     MetadataFilterTreeNode,
     PrimitiveMetadataFilterNode,
@@ -90,7 +90,7 @@ class FilterTreeTests(unittest.TestCase):
 # Any of our own filter errors is acceptable here. What these tests guard
 # against is a crash with an unrelated exception (AttributeError,
 # StopIteration, ...) or, worse, a filter that is silently accepted.
-FILTER_ERRORS = (InvalidMetadataFilterSyntaxError, InvalidMetadataFilterOperatorTypeError)
+FILTER_ERRORS = InvalidMetadataFilterError
 
 
 class FilterParserRejectsBadInputTests(unittest.TestCase):
