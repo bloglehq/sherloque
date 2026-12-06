@@ -1,3 +1,4 @@
+import math
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -58,12 +59,12 @@ class BM25RetrieverTests(DatabaseTestCase):
                 result = await connection.execute(
                     text(
                         """
-                        INSERT INTO token (token, doc_freq)
-                        VALUES (:token, 1)
+                        INSERT INTO token (token, doc_freq, idf)
+                        VALUES (:token, 1, :idf)
                         RETURNING _id
                         """
                     ),
-                    {"token": token},
+                    {"token": token, "idf": math.log((len(documents) + 1) / 1.5)},
                 )
                 await connection.execute(
                     text(
@@ -82,12 +83,16 @@ class BM25RetrieverTests(DatabaseTestCase):
         self.retriever = BM25Retriever(self.index, BM25RetrieverConfig())
 
     async def test_matching_document_ranks_first(self) -> None:
-        results = await self.retriever.retrieve(query="banana recipes")
+        results = await self.retriever.retrieve(query="banana recipes", k1=0, b=0)
 
         self.assertIsInstance(results[0], Document)
         self.assertEqual(results[0].title, "Banana bread")
         self.assertEqual(results[0].text, "Banana bread recipe with walnuts")
         self.assertGreater(results[0].score, 0)
+        self.assertAlmostEqual(
+            results[0].score,
+            2 * math.log(4 / 1.5),
+        )
 
     async def test_top_k_and_unknown_terms(self) -> None:
         results = await self.retriever.retrieve(
@@ -117,8 +122,8 @@ class BM25RetrieverTests(DatabaseTestCase):
                 await connection.execute(
                     text(
                         """
-                        INSERT INTO token (token, doc_freq)
-                        VALUES ('astronomy', 1)
+                        INSERT INTO token (token, doc_freq, idf)
+                        VALUES ('astronomy', 1, LN(5.0 / 1.5))
                         RETURNING _id
                         """
                     )

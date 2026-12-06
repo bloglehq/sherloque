@@ -68,7 +68,8 @@ class TFIDFRetrieverTests(DatabaseTestCase):
                 token_ids[term] = (
                     await connection.execute(
                         self.index._token.insert()
-                        .values(token=term, doc_freq=frequency)
+                        .values(token=term, doc_freq=frequency,
+                                idf=math.log((len(documents) + 1) / (frequency + 0.5)))
                         .returning(self.index._token.c._id)
                     )
                 ).scalar_one()
@@ -164,7 +165,7 @@ class TFIDFRetrieverTests(DatabaseTestCase):
             token_id = (
                 await connection.execute(
                     self.index._token.insert()
-                    .values(token="common", doc_freq=len(self.doc_ids))
+                    .values(token="common", doc_freq=len(self.doc_ids), idf=common_idf)
                     .returning(self.index._token.c._id)
                 )
             ).scalar_one()
@@ -234,13 +235,17 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await self.engine.dispose()
 
-    async def assert_norms(self, documents: dict[str, str]) -> dict[str, float]:
+    async def assert_idfs_and_norms(self, documents: dict[str, str]) -> dict[str, float]:
         frequencies = {url: Counter(body.split()) for url, body in documents.items()}
         doc_freq = Counter(term for counts in frequencies.values() for term in counts)
         async with self.engine.connect() as connection:
             norms = dict((await connection.execute(
                 text("SELECT url, tfidf_norm FROM document")
             )).all())
+            idfs = dict((await connection.execute(text("SELECT token, idf FROM token"))).all())
+        self.assertEqual(idfs.keys(), doc_freq.keys())
+        for term, frequency in doc_freq.items():
+            self.assertAlmostEqual(idfs[term], math.log((len(documents) + 1) / (frequency + 0.5)))
         self.assertEqual(norms.keys(), documents.keys())
         for url, counts in frequencies.items():
             expected = math.sqrt(sum(
@@ -259,42 +264,46 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as connection:
             for url, body in documents.items():
                 await self.crawler.add_to_index(connection, url, body, title=url)
-        before = await self.assert_norms(documents)
+        before = await self.assert_idfs_and_norms(documents)
         self.assertEqual((await self.index.retrieve_tfidf(["apple"], 1))[0].title, "fixture://1")
+        for result in await self.index.retrieve_bm25(["apple"], 0, 0, 10):
+            self.assertAlmostEqual(result.score, math.log(4 / 2.5))
 
         documents["fixture://4"] = "carrot"
         async with self.engine.begin() as connection:
             await self.crawler.add_to_index(connection, "fixture://4", "carrot")
 
-        after = await self.assert_norms(documents)
+        after = await self.assert_idfs_and_norms(documents)
         self.assertTrue(all(after[url] != norm for url, norm in before.items()))
         results = await self.index.retrieve_tfidf(["apple"], 10)
         self.assertEqual([doc.title for doc in results], ["fixture://2", "fixture://1"])
         self.assertAlmostEqual(results[0].score, math.log(2) / after["fixture://2"])
+        for result in await self.index.retrieve_bm25(["apple"], 0, 0, 10):
+            self.assertAlmostEqual(result.score, math.log(2))
 
     async def test_empty_documents_and_duplicate_urls(self) -> None:
         async with self.engine.begin() as connection:
             first_id = await self.crawler.add_to_index(connection, "fixture://1", "apple")
-        await self.assert_norms({"fixture://1": "apple"})
+        await self.assert_idfs_and_norms({"fixture://1": "apple"})
         results = await self.index.retrieve_tfidf(["apple"], 10)
         self.assertEqual(len(results), 1)
         self.assertAlmostEqual(results[0].score, 1)
 
         async with self.engine.begin() as connection:
             await self.crawler.add_to_index(connection, "fixture://empty", "")
-        before = await self.assert_norms({"fixture://1": "apple", "fixture://empty": ""})
+        before = await self.assert_idfs_and_norms({"fixture://1": "apple", "fixture://empty": ""})
         self.assertEqual(before["fixture://empty"], 0)
         self.assertAlmostEqual((await self.index.retrieve_tfidf(["apple"], 10))[0].score, 1)
 
         async with self.engine.begin() as connection:
             duplicate_id = await self.crawler.add_to_index(connection, "fixture://1", "banana")
         self.assertEqual(duplicate_id, first_id)
-        self.assertEqual(before, await self.assert_norms({"fixture://1": "apple", "fixture://empty": ""}))
+        self.assertEqual(before, await self.assert_idfs_and_norms({"fixture://1": "apple", "fixture://empty": ""}))
 
     async def test_failed_ingestion_rolls_back_norms_and_term_statistics(self) -> None:
         async with self.engine.begin() as connection:
             await self.crawler.add_to_index(connection, "fixture://1", "apple")
-        before = await self.assert_norms({"fixture://1": "apple"})
+        before = await self.assert_idfs_and_norms({"fixture://1": "apple"})
         with self.assertRaisesRegex(RuntimeError, "rollback"):
             async with self.engine.begin() as connection:
                 await self.crawler.add_to_index(connection, "fixture://2", "banana")
@@ -303,7 +312,7 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
                 )).scalar_one()
                 self.assertGreater(norm, before["fixture://1"])
                 raise RuntimeError("rollback")
-        self.assertEqual(before, await self.assert_norms({"fixture://1": "apple"}))
+        self.assertEqual(before, await self.assert_idfs_and_norms({"fixture://1": "apple"}))
         async with self.engine.connect() as connection:
             self.assertEqual((await connection.execute(
                 text("SELECT token, doc_freq FROM token")

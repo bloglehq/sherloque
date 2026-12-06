@@ -55,7 +55,8 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
                     CREATE TABLE token (
                         _id SERIAL PRIMARY KEY,
                         token TEXT NOT NULL UNIQUE,
-                        doc_freq INTEGER NOT NULL
+                        doc_freq INTEGER NOT NULL,
+                        idf DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (idf >= 0)
                     )
                     """
                 )

@@ -47,21 +47,19 @@ METRICS = ["ndcg@10", "recall@100", "map", "mrr@10", "precision@10"]
 BM25_SQL = text(
     """
     WITH q_tokens AS (
-        SELECT t._id AS token_id, t.doc_freq
+        SELECT t._id AS token_id, t.idf
         FROM token t
         WHERE t.token = ANY(:tokens)
     ),
     stats AS (
         SELECT
-            COUNT(*)::float AS total_docs,
             AVG(len)::float AS avgdl
         FROM document
     )
     SELECT
         d.url AS doc_id,
         SUM(
-            LN((stats.total_docs - q.doc_freq + 0.5) / (q.doc_freq + 0.5) + 1)
-            * (tds.tf * (:k1 + 1))
+            q.idf * (tds.tf * (:k1 + 1))
             / (
                 tds.tf
                 + :k1 * (1 - :b + :b * d.len / stats.avgdl)

@@ -58,17 +58,15 @@ class PostgresIndex:
         # @formatter:off
         """
         WITH q_tokens AS (
-            SELECT t._id AS token_id, t.doc_freq
+            SELECT t._id AS token_id, t.idf
             FROM {token} t
             WHERE t.token = ANY(:tokens)
         ), stats AS (
-            SELECT COUNT(*)::float AS total_docs, AVG(len) ::float AS avgdl
+            SELECT AVG(len) ::float AS avgdl
             FROM {document}
         )
         SELECT d.title AS doc_title, d.full_text AS doc_full_text, d._id as doc_id, SUM(
-            LN(
-                (stats.total_docs - q.doc_freq + 0.5) / (q.doc_freq + 0.5) + 1
-            ) * (tds.tf * (:k1 + 1)) / (
+            q.idf * (tds.tf * (:k1 + 1)) / (
                 tds.tf + :k1 * (1 - :b + :b * d.len / stats.avgdl)
            )
         ) ::float AS score
@@ -88,16 +86,10 @@ class PostgresIndex:
             SELECT token, COUNT(*)::float AS tf
             FROM unnest(CAST(:tokens AS text[])) AS query(token)
             GROUP BY token
-        ), stats AS (
-            SELECT COUNT(*)::float AS total_docs FROM {document}
         ), q_terms AS (
-            SELECT t._id AS token_id, q.tf,
-                   LN(
-                       (stats.total_docs - t.doc_freq + 0.5) / (t.doc_freq + 0.5) + 1
-                   ) AS idf
+            SELECT t._id AS token_id, q.tf, t.idf
             FROM q_counts q
             JOIN {token} t ON t.token = q.token
-            CROSS JOIN stats
             WHERE t.doc_freq > 0
         ), q_weights AS (
             SELECT token_id, idf, tf * idf AS weight
@@ -148,7 +140,9 @@ class PostgresIndex:
             Column("_id", BigInteger, primary_key=True),
             Column("token", Text, nullable=False, unique=True),
             Column("doc_freq", BigInteger, nullable=False, server_default="0"),
+            Column("idf", Float, nullable=False, server_default="0"),
             CheckConstraint("doc_freq >= 0"),
+            CheckConstraint("idf >= 0"),
         )
         self._token_position = Table(
             "token_position",
@@ -303,8 +297,8 @@ class PostgresIndex:
     ) -> list[Document]:
         """Return matching documents by TF-IDF cosine similarity, highest first.
 
-        IDF matches BM25: ln(1 + (N - df + 0.5) / (df + 0.5)). Term frequency
-        uses raw counts for both documents and queries. Unknown query terms
+        IDF is read from token.idf, shared with BM25. Term frequency uses raw
+        counts for both documents and queries. Unknown query terms
         are ignored; queries with no remaining terms return no results.
         """
         async with self.engine.connect() as conn:
