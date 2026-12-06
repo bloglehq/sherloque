@@ -4,7 +4,7 @@ from collections import Counter
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import DropSchema
@@ -74,7 +74,7 @@ class TFIDFRetrieverTests(DatabaseTestCase):
                 ).scalar_one()
             for (title, body), terms in zip(documents, frequencies, strict=True):
                 norm = math.sqrt(sum(
-                    (tf * math.log(len(documents) / doc_freq[term])) ** 2
+                    (tf * math.log((len(documents) + 1) / (doc_freq[term] + 0.5))) ** 2
                     for term, tf in terms.items()
                 ))
                 doc_id = (
@@ -104,11 +104,11 @@ class TFIDFRetrieverTests(DatabaseTestCase):
             )
         self.retriever = TFIDFRetriever(self.index, TFIDFRetrieverConfig())
 
-    async def test_cosine_scores_use_full_document_norms_and_plain_idf(self) -> None:
+    async def test_cosine_scores_use_full_document_norms_and_bm25_idf(self) -> None:
         results = await self.retriever.retrieve(query="banana")
 
-        apple_idf = math.log(5 / 3)
-        banana_idf = math.log(5 / 2)
+        apple_idf = math.log(6 / 3.5)
+        banana_idf = math.log(6 / 2.5)
         self.assertEqual([doc.title for doc in results], ["Banana heavy", "Apple heavy"])
         self.assertAlmostEqual(
             results[0].score,
@@ -157,8 +157,9 @@ class TFIDFRetrieverTests(DatabaseTestCase):
 
         self.assertEqual(await self.retriever.retrieve(query="banana"), [])
 
-    async def test_terms_in_every_document_have_zero_weight(self) -> None:
-        original = await self.retriever.retrieve(query="banana")
+    async def test_terms_in_every_document_have_positive_weight(self) -> None:
+        common_idf = math.log(1 + 0.5 / (len(self.doc_ids) + 0.5))
+        expected_scores = {}
         async with self.engine.begin() as connection:
             token_id = (
                 await connection.execute(
@@ -167,12 +168,19 @@ class TFIDFRetrieverTests(DatabaseTestCase):
                     .returning(self.index._token.c._id)
                 )
             ).scalar_one()
-            await connection.execute(
-                self.index._document.update().values(
-                    full_text=self.index._document.c.full_text + " common",
-                    len=self.index._document.c.len + 1,
+            columns = self.index._document.c
+            documents = (await connection.execute(select(
+                columns._id, columns.full_text, columns.len, columns.tfidf_norm
+            ))).all()
+            for document in documents:
+                body = document.full_text + " common"
+                norm = math.hypot(document.tfidf_norm, common_idf)
+                expected_scores[self.index._doc_hash(document._id, body)] = common_idf / norm
+                await connection.execute(
+                    self.index._document.update().where(
+                        self.index._document.c._id == document._id
+                    ).values(full_text=body, len=document.len + 1, tfidf_norm=norm)
                 )
-            )
             await connection.execute(
                 self.index._term_doc_stats.insert().inline(),
                 [
@@ -181,11 +189,13 @@ class TFIDFRetrieverTests(DatabaseTestCase):
                 ],
             )
 
-        self.assertEqual(await self.retriever.retrieve(query="common"), [])
-        results = await self.retriever.retrieve(query="banana common common")
-        self.assertEqual([doc.title for doc in results], [doc.title for doc in original])
-        for actual, expected in zip(results, original, strict=True):
-            self.assertAlmostEqual(actual.score, expected.score)
+        results = await self.retriever.retrieve(query="common")
+        self.assertEqual({doc.id for doc in results}, expected_scores.keys())
+        self.assertEqual(results[0].title, "Empty")
+        self.assertAlmostEqual(results[0].score, 1)
+        for document in results:
+            self.assertGreater(document.score, 0)
+            self.assertAlmostEqual(document.score, expected_scores[document.id])
 
     async def test_fuses_with_bm25_without_duplicate_documents(self) -> None:
         bm25 = BM25Retriever(self.index, BM25RetrieverConfig())
@@ -234,7 +244,7 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(norms.keys(), documents.keys())
         for url, counts in frequencies.items():
             expected = math.sqrt(sum(
-                (tf * math.log(len(documents) / doc_freq[term])) ** 2
+                (tf * math.log((len(documents) + 1) / (doc_freq[term] + 0.5))) ** 2
                 for term, tf in counts.items()
             ))
             self.assertAlmostEqual(norms[url], expected)
@@ -242,7 +252,7 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ingestion_refreshes_old_norms_and_changes_ranking(self) -> None:
         documents = {
-            "fixture://1": "apple apple banana",
+            "fixture://1": "apple apple apple banana banana",
             "fixture://2": "apple carrot",
             "fixture://3": "banana carrot carrot",
         }
@@ -266,7 +276,9 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as connection:
             first_id = await self.crawler.add_to_index(connection, "fixture://1", "apple")
         await self.assert_norms({"fixture://1": "apple"})
-        self.assertEqual(await self.index.retrieve_tfidf(["apple"], 10), [])
+        results = await self.index.retrieve_tfidf(["apple"], 10)
+        self.assertEqual(len(results), 1)
+        self.assertAlmostEqual(results[0].score, 1)
 
         async with self.engine.begin() as connection:
             await self.crawler.add_to_index(connection, "fixture://empty", "")

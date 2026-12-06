@@ -92,11 +92,13 @@ class PostgresIndex:
             SELECT COUNT(*)::float AS total_docs FROM {document}
         ), q_terms AS (
             SELECT t._id AS token_id, q.tf,
-                   LN(stats.total_docs / t.doc_freq) AS idf
+                   LN(
+                       (stats.total_docs - t.doc_freq + 0.5) / (t.doc_freq + 0.5) + 1
+                   ) AS idf
             FROM q_counts q
             JOIN {token} t ON t.token = q.token
             CROSS JOIN stats
-            WHERE t.doc_freq > 0 AND t.doc_freq < stats.total_docs
+            WHERE t.doc_freq > 0
         ), q_weights AS (
             SELECT token_id, idf, tf * idf AS weight
             FROM q_terms
@@ -301,8 +303,8 @@ class PostgresIndex:
     ) -> list[Document]:
         """Return matching documents by TF-IDF cosine similarity, highest first.
 
-        IDF is ln(N / df). Term frequency uses raw counts for both documents
-        and queries. Unknown query terms and terms present in every document
+        IDF matches BM25: ln(1 + (N - df + 0.5) / (df + 0.5)). Term frequency
+        uses raw counts for both documents and queries. Unknown query terms
         are ignored; queries with no remaining terms return no results.
         """
         async with self.engine.connect() as conn:

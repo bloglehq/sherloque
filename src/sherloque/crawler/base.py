@@ -121,7 +121,9 @@ class CrawlerBase:
                     ), norms AS (
                         SELECT d._id AS doc_id,
                                COALESCE(SQRT(SUM(POWER(
-                                   tds.tf * LN(stats.total_docs / t.doc_freq), 2
+                                   tds.tf * LN(
+                                       (stats.total_docs - t.doc_freq + 0.5) / (t.doc_freq + 0.5) + 1
+                                   ), 2
                                ))), 0) AS norm
                         FROM document d
                         LEFT JOIN term_doc_stats tds ON tds.doc_id = d._id AND tds.tf > 0
