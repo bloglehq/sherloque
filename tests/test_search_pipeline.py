@@ -91,8 +91,8 @@ class SearchPipelineTests(DatabaseTestCase):
                 await connection.execute(
                     text(
                         """
-                        INSERT INTO token (token, doc_freq)
-                        VALUES ('python', 2)
+                        INSERT INTO token (token, doc_freq, idf)
+                        VALUES ('python', 2, LN(4.0 / 2.5))
                         RETURNING _id
                         """
                     )

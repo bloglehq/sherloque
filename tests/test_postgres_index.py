@@ -53,6 +53,25 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 set(tables),
                 {"document", "token", "token_position", "term_doc_stats", "link"},
             )
+            columns = await connection.run_sync(
+                lambda conn: inspect(conn).get_columns("document", schema=self.index.schema)
+            )
+            norm = next(column for column in columns if column["name"] == "tfidf_norm")
+            self.assertFalse(norm["nullable"])
+            self.assertEqual((await connection.execute(
+                self.index._document.insert().values(
+                    full_text="Empty", title="Default norm", len=0
+                ).returning(self.index._document.c.tfidf_norm)
+            )).scalar_one(), 0.0)
+            columns = await connection.run_sync(
+                lambda conn: inspect(conn).get_columns("token", schema=self.index.schema)
+            )
+            idf = next(column for column in columns if column["name"] == "idf")
+            self.assertFalse(idf["nullable"])
+            self.assertEqual((await connection.execute(
+                self.index._token.insert().values(token="unused")
+                .returning(self.index._token.c.idf)
+            )).scalar_one(), 0.0)
             embedding = (
                 await connection.execute(
                     text("""
@@ -105,19 +124,25 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 doc_id = (
                     await connection.execute(
                         index._document.insert().values(
-                            full_text="word", title=title, len=1, embedding=query_vector
+                            full_text="word", title=title, len=1,
+                            embedding=query_vector, tfidf_norm=math.log(2)
                         ).returning(index._document.c._id)
                     )
                 ).scalar_one()
                 token_id = (
                     await connection.execute(
-                        index._token.insert().values(token="word", doc_freq=1)
+                        index._token.insert().values(token="word", doc_freq=1, idf=math.log(2))
                         .returning(index._token.c._id)
                     )
                 ).scalar_one()
                 await connection.execute(
                     index._term_doc_stats.insert().values(
                         doc_id=doc_id, token_id=token_id, tf=1
+                    )
+                )
+                await connection.execute(
+                    index._document.insert().values(
+                        full_text="unrelated", title="Unrelated", len=1
                     )
                 )
 
@@ -131,9 +156,13 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         for index, title in ((self.index, "First index"), (other, "Second index")):
             lexical = await index.retrieve_bm25(["word"], 1.5, 0.75, 10)
+            tfidf = await index.retrieve_tfidf(["word"], 10)
             dense = await index.retrieve_vector(query_vector, 10)
             self.assertEqual([row.title for row in lexical], [title])
-            self.assertAlmostEqual(lexical[0].score, math.log(4 / 3))
+            self.assertAlmostEqual(lexical[0].score, math.log(2))
+            self.assertEqual([row.title for row in tfidf], [title])
+            self.assertAlmostEqual(tfidf[0].score, 1.0)
+            self.assertEqual(tfidf[0].id, lexical[0].id)
             self.assertEqual([row.title for row in dense], [title])
             self.assertAlmostEqual(dense[0].score, 1.0)
             self.assertIsInstance(lexical[0], Document)
@@ -145,9 +174,9 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             repeated_dense = await index.retrieve_vector(query_vector, 10)
             self.assertEqual(repeated_lexical[0].id, lexical[0].id)
             self.assertEqual(repeated_dense[0].id, dense[0].id)
-            fused = reciprocal_rank_fusion([lexical, dense])
+            fused = reciprocal_rank_fusion([lexical, tfidf, dense])
             self.assertEqual(len(fused), 1)
-            self.assertAlmostEqual(fused[0].score, 2 / 61)
+            self.assertAlmostEqual(fused[0].score, 3 / 61)
             self.assertEqual(await index.retrieve_bm25([], 1.5, 0.75, 10), [])
             self.assertEqual(await index.retrieve_vector(query_vector, 0), [])
 
@@ -226,6 +255,18 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             async with self.engine.begin() as connection:
                 await connection.execute(
                     self.index._token.insert().values(token="invalid", doc_freq=-1)
+                )
+        with self.assertRaises(IntegrityError):
+            async with self.engine.begin() as connection:
+                await connection.execute(
+                    self.index._token.insert().values(token="invalid", doc_freq=1, idf=-1)
+                )
+        with self.assertRaises(IntegrityError):
+            async with self.engine.begin() as connection:
+                await connection.execute(
+                    self.index._document.insert().values(
+                        full_text="Invalid norm", title="Invalid", len=2, tfidf_norm=-1
+                    )
                 )
 
     async def test_indexes_in_different_schemas_are_isolated(self) -> None:

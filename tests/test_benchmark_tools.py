@@ -163,8 +163,8 @@ class EvaluationDocumentMappingTests(DatabaseTestCase):
             token_id = (
                 await connection.execute(
                     text("""
-                        INSERT INTO token (token, doc_freq)
-                        VALUES ('search', 2) RETURNING _id
+                        INSERT INTO token (token, doc_freq, idf)
+                        VALUES ('search', 2, LN(3.0 / 2.5)) RETURNING _id
                     """)
                 )
             ).scalar_one()

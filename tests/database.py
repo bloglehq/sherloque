@@ -43,6 +43,7 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
                         title TEXT,
                         full_text TEXT NOT NULL,
                         len INTEGER NOT NULL,
+                        tfidf_norm DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (tfidf_norm >= 0),
                         embedding VECTOR(768)
                     )
                     """
@@ -54,7 +55,8 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
                     CREATE TABLE token (
                         _id SERIAL PRIMARY KEY,
                         token TEXT NOT NULL UNIQUE,
-                        doc_freq INTEGER NOT NULL
+                        doc_freq INTEGER NOT NULL,
+                        idf DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (idf >= 0)
                     )
                     """
                 )

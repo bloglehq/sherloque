@@ -57,7 +57,7 @@ class CrawlerBase:
         text: str,
         title: Optional[str] = None,
     ) -> int:
-        """Index an individual page"""
+        """Index a page and refresh IDFs and norms; use one writer per index."""
         LOG.info(f"Indexing URL: {url}")
         cur = await conn.execute(
             sa.text("""
@@ -114,6 +114,36 @@ class CrawlerBase:
                 """),
                 {"token_id": token_id},
             )
+        await conn.execute(
+            sa.text("""
+                    WITH stats AS (
+                        SELECT COUNT(*)::float AS total_docs FROM document
+                    )
+                    UPDATE token t
+                    SET idf = LN(
+                        (stats.total_docs - t.doc_freq + 0.5) / (t.doc_freq + 0.5) + 1
+                    )
+                    FROM stats
+                    """),
+        )
+        await conn.execute(
+            sa.text("""
+                    WITH norms AS (
+                        SELECT d._id AS doc_id,
+                               COALESCE(SQRT(SUM(POWER(
+                                   tds.tf * t.idf, 2
+                               ))), 0) AS norm
+                        FROM document d
+                        LEFT JOIN term_doc_stats tds ON tds.doc_id = d._id AND tds.tf > 0
+                        LEFT JOIN token t ON t._id = tds.token_id AND t.doc_freq > 0
+                        GROUP BY d._id
+                    )
+                    UPDATE document d
+                    SET tfidf_norm = norms.norm
+                    FROM norms
+                    WHERE d._id = norms.doc_id
+                    """),
+        )
         LOG.info(f"Finished indexing URL: {url}")
         return doc_id
 
