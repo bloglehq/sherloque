@@ -12,21 +12,27 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    Select,
     Table,
     Text,
     UniqueConstraint,
     bindparam,
     cast,
+    func,
     select,
     text,
+    true,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.ext.asyncio.engine import AsyncEngine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.schema import CreateSchema
 
 from sherloque.document import Document
+from sherloque.metadata_filtering import MetadataFilterTreeNode
+
+from .postgres_metadata_filter import compile_metadata_filter
 
 
 class _SchemaVector(Vector):
@@ -54,35 +60,6 @@ class PostgresIndex:
 
     EMBEDDING_DIMENSIONS = 768
 
-    BM25_SQL = (
-        # @formatter:off
-        """
-        WITH q_tokens AS (
-            SELECT t._id AS token_id, t.doc_freq
-            FROM {token} t
-            WHERE t.token = ANY(:tokens)
-        ), stats AS (
-            SELECT COUNT(*)::float AS total_docs, AVG(len) ::float AS avgdl
-            FROM {document}
-        )
-        SELECT d.title AS doc_title, d.full_text AS doc_full_text, d._id as doc_id, SUM(
-            LN(
-                (stats.total_docs - q.doc_freq + 0.5) / (q.doc_freq + 0.5) + 1
-            ) * (tds.tf * (:k1 + 1)) / (
-                tds.tf + :k1 * (1 - :b + :b * d.len / stats.avgdl)
-           )
-        ) ::float AS score
-        FROM {term_doc_stats} tds
-        JOIN q_tokens q ON tds.token_id = q.token_id
-        JOIN {document} d ON tds.doc_id = d._id
-        CROSS JOIN stats
-        GROUP BY d._id
-        ORDER BY score DESC
-        LIMIT :top_k
-        """
-        # @formatter:on
-    )
-
     def __init__(self, engine: AsyncEngine, schema: str):
         if not schema or "\x00" in schema or len(schema.encode("utf-8")) > 63:
             raise ValueError("schema must contain 1–63 UTF-8 bytes and no null bytes")
@@ -99,6 +76,7 @@ class PostgresIndex:
             Column("title", Text),
             Column("len", Integer, nullable=False),
             Column("embedding", Vector(self.EMBEDDING_DIMENSIONS)),
+            Column("metadata", JSONB),
             CheckConstraint("len >= 0"),
             CheckConstraint("url IS NOT NULL OR title IS NOT NULL"),
         )
@@ -185,14 +163,6 @@ class PostgresIndex:
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_cosine_ops"},
         )
-        format_table = self.engine.dialect.identifier_preparer.format_table
-        self._bm25_sql = text(
-            self.BM25_SQL.format(**{
-                # Escape colons for the text-bind parser after quoting identifiers.
-                table.name: format_table(table).replace(":", r"\:")
-                for table in (self._document, self._token, self._term_doc_stats)
-            })
-        )
 
     async def initialize(self) -> None:
         """Create the schema, pgvector extension, tables, and indexes atomically.
@@ -246,11 +216,71 @@ class PostgresIndex:
         return hashlib.sha256(payload).hexdigest()
 
 
-    async def retrieve_bm25(self, tokens: list[str], k1: float, b: float, top_k: int) -> list[Document]:
+    def _bm25_statement(
+        self,
+        tokens: list[str],
+        k1: float,
+        b: float,
+        top_k: int,
+        where: MetadataFilterTreeNode | None,
+    ) -> Select:
+        d, t, tds = self._document, self._token, self._term_doc_stats
+        k1_ = bindparam("k1", k1, type_=Float)
+        b_ = bindparam("b", b, type_=Float)
+
+        q_tokens = (
+            select(t.c._id.label("token_id"), t.c.doc_freq)
+            .where(t.c.token.in_(tokens))
+            .cte("q_tokens")
+        )
+        # Corpus statistics stay unfiltered: a metadata filter narrows which
+        # documents are returned, not how rare a term is.
+        stats = select(
+            cast(func.count(), Float).label("total_docs"),
+            cast(func.avg(d.c.len), Float).label("avgdl"),
+        ).cte("stats")
+
+        idf = func.ln(
+            (stats.c.total_docs - q_tokens.c.doc_freq + 0.5)
+            / (q_tokens.c.doc_freq + 0.5)
+            + 1
+        )
+        tf = (tds.c.tf * (k1_ + 1)) / (
+            tds.c.tf + k1_ * (1 - b_ + b_ * d.c.len / stats.c.avgdl)
+        )
+        score = cast(func.sum(idf * tf), Float).label("score")
+
+        statement = (
+            select(
+                d.c.title.label("doc_title"),
+                d.c.full_text.label("doc_full_text"),
+                d.c._id.label("doc_id"),
+                score,
+            )
+            .select_from(
+                tds.join(q_tokens, tds.c.token_id == q_tokens.c.token_id)
+                .join(d, tds.c.doc_id == d.c._id)
+                .join(stats, true())  # CROSS JOIN
+            )
+            .group_by(d.c._id)
+            .order_by(score.desc())
+            .limit(top_k)
+        )
+        if where is not None:
+            statement = statement.where(compile_metadata_filter(where, d.c.metadata))
+        return statement
+
+    async def retrieve_bm25(
+        self,
+        tokens: list[str],
+        k1: float,
+        b: float,
+        top_k: int,
+        where: MetadataFilterTreeNode | None = None,
+    ) -> list[Document]:
         async with self.engine.connect() as conn:
             cur = await conn.execute(
-                self._bm25_sql,
-                {"tokens": tokens, "k1": k1, "b": b, "top_k": top_k},
+                self._bm25_statement(tokens, k1, b, top_k, where)
             )
             rows = [
                 Document(id=self._doc_hash(record[2], record[1]), title=record[0], text=record[1], score=record[3])
@@ -258,7 +288,7 @@ class PostgresIndex:
             ]
         return rows
 
-    async def retrieve_vector(self, query_embedding: list[float], top_k: int) -> list[Document]:
+    async def retrieve_vector(self, query_embedding: list[float], top_k: int, where: MetadataFilterTreeNode | None = None) -> list[Document]:
         """Return indexed documents with cosine distance, lowest first."""
         # Bind a standard Postgres array, then cast on the server. This works
         # whether or not the borrowed engine has custom pgvector codecs.
@@ -272,7 +302,7 @@ class PostgresIndex:
             distance = self._document.c.embedding.op(
                 f"OPERATOR({quote(vector_schema)}.<=>)", return_type=Float
             )(query_vector)
-            statement = (
+            stmt = (
                 select(
                     self._document.c._id.label("doc_id"),
                     self._document.c.title.label("doc_title"),
@@ -283,8 +313,10 @@ class PostgresIndex:
                 .order_by(distance)
                 .limit(top_k)
             )
+            if where:
+                stmt = stmt.where(compile_metadata_filter(where, self._document.c.metadata))
             rows = await conn.execute(
-                statement, {"query_embedding": query_embedding}
+                stmt, {"query_embedding": query_embedding}
             )
             return [
                 Document(id=self._doc_hash(row.doc_id, row.doc_full_text), title=row.doc_title, text=row.doc_full_text, score=1 - row.distance)

@@ -10,6 +10,7 @@ from sqlalchemy.schema import DropSchema
 from sherloque.config import get_settings
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
+from sherloque.metadata_filtering import parse_metadata_filter
 from sherloque.retrieve import reciprocal_rank_fusion
 
 
@@ -156,6 +157,54 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 (await connection.execute(text("SHOW search_path"))).scalar_one(),
                 search_path,
             )
+
+    async def test_retrieval_applies_metadata_filter(self) -> None:
+        await self.index.initialize()
+        query_vector = [1.0] + [0.0] * (self.index.EMBEDDING_DIMENSIONS - 1)
+        documents = {
+            "English book": {"lang": "en", "pages": 300},
+            "German book": {"lang": "de", "pages": 120},
+            "No metadata": None,
+        }
+        async with self.engine.begin() as connection:
+            token_id = (
+                await connection.execute(
+                    self.index._token.insert().values(token="word", doc_freq=3)
+                    .returning(self.index._token.c._id)
+                )
+            ).scalar_one()
+            for title, metadata in documents.items():
+                doc_id = (
+                    await connection.execute(
+                        self.index._document.insert().values(
+                            full_text="word", title=title, len=1,
+                            embedding=query_vector, metadata=metadata,
+                        ).returning(self.index._document.c._id)
+                    )
+                ).scalar_one()
+                await connection.execute(
+                    self.index._term_doc_stats.insert().values(
+                        doc_id=doc_id, token_id=token_id, tf=1
+                    )
+                )
+
+        unfiltered = await self.index.retrieve_bm25(["word"], 1.5, 0.75, 10)
+        cases = {
+            "eq": ({"lang": "en"}, {"English book"}),
+            "ordering": ({"pages": {"$lt": 200}}, {"German book"}),
+            "or": ({"$or": [{"lang": "en"}, {"pages": 120}]}, {"English book", "German book"}),
+            "no match": ({"lang": "fr"}, set()),
+        }
+        for name, (where, expected) in cases.items():
+            tree = parse_metadata_filter(where)
+            with self.subTest(name, where=where):
+                lexical = await self.index.retrieve_bm25(["word"], 1.5, 0.75, 10, where=tree)
+                dense = await self.index.retrieve_vector(query_vector, 10, where=tree)
+                self.assertEqual({row.title for row in lexical}, expected)
+                self.assertEqual({row.title for row in dense}, expected)
+                # Filtering must not change how rare "word" looks to BM25.
+                for row in lexical:
+                    self.assertAlmostEqual(row.score, unfiltered[0].score)
 
     async def test_reinitializing_preserves_data_and_restores_missing_indexes(self) -> None:
         await self.index.initialize()
