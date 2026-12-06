@@ -90,7 +90,6 @@ class PostgresIndex:
             SELECT t._id AS token_id, q.tf, t.idf
             FROM q_counts q
             JOIN {token} t ON t.token = q.token
-            WHERE t.doc_freq > 0
         ), q_weights AS (
             SELECT token_id, idf, tf * idf AS weight
             FROM q_terms
