@@ -12,6 +12,7 @@ Grammar (https://docs.trychroma.com/docs/querying-collections/metadata-filtering
 Every dict holds exactly one key, and $and / $or need at least two children.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -123,9 +124,9 @@ def _parse_composite(
     )
 
 
-def _parse_field(key: str, spec: object, path: str) -> PrimitiveMetadataFilterNode:
-    if isinstance(spec, dict):
-        op_str, operand = _single_entry(spec, path, what="an operator dict")
+def _parse_field(key: str, value: object, path: str) -> PrimitiveMetadataFilterNode:
+    if isinstance(value, dict):
+        op_str, operand = _single_entry(value, path, what="an operator dict")
         if op_str not in PRIMITIVE_OPERATORS:
             raise InvalidMetadataFilterSyntaxError(
                 f"{path}: unknown operator {op_str!r}. "
@@ -135,13 +136,13 @@ def _parse_field(key: str, spec: object, path: str) -> PrimitiveMetadataFilterNo
         path = f"{path}.{op_str}"
     else:
         # {"field": value} is shorthand for {"field": {"$eq": value}}
-        op, operand = PrimitiveOperatorEnum.EQ, spec
+        op, operand = PrimitiveOperatorEnum.EQ, value
 
-    _check_operand(op, operand, path)
+    operand = _check_operand(op, operand, path)
     return PrimitiveMetadataFilterNode(key=key, value=operand, operator=op)
 
 
-def _check_operand(op: PrimitiveOperatorEnum, operand: object, path: str) -> None:
+def _check_operand(op: PrimitiveOperatorEnum, operand: object, path: str) -> MetadataValue:
     # bool is a subclass of int, so it has to be ruled out explicitly
     is_number = isinstance(operand, (int, float)) and not isinstance(operand, bool)
     if op in ORDERING_OPERATORS:
@@ -155,6 +156,7 @@ def _check_operand(op: PrimitiveOperatorEnum, operand: object, path: str) -> Non
             f"{path}: expected a str, int, float or bool value, "
             f"got {_type_name(operand)}"
         )
+    return operand
 
 
 def _single_entry(obj: object, path: str, what: str) -> tuple[str, object]:
@@ -181,7 +183,7 @@ def _single_entry(obj: object, path: str, what: str) -> tuple[str, object]:
     return key, value
 
 
-def _names(operators: dict[str, object]) -> str:
+def _names(operators: Iterable[str]) -> str:
     return ", ".join(operators)
 
 
