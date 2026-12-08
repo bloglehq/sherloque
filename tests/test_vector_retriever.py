@@ -37,7 +37,7 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
             normalize=True,
         )
         index.retrieve_vector.assert_awaited_once_with(
-            query_embedding=[1.0] + [0.0] * (EMBED_DIM - 1), top_k=10
+            query_embedding=[1.0] + [0.0] * (EMBED_DIM - 1), top_k=10, where=None
         )
 
     async def test_preserves_zero_limit_override(self) -> None:

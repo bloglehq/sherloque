@@ -2,6 +2,7 @@ from sherloque.document import Document
 
 from .crawler import *
 from .index import PostgresIndex
+from .metadata_filtering import parse_metadata_filter
 from .rank import CrossEncoderReRanker
 from .retrieve import BaseRetriever, reciprocal_rank_fusion
 
@@ -17,15 +18,10 @@ class Sherloque:
         self.retrievers = retrievers
         self.rankers = rankers
 
-    async def search(
-        self,
-        *,
-        query: str,
-        limit: int,
-    ):
+    async def search(self, *, query: str, limit: int, where: dict | None = None):
         assert limit > 0, "`limit` has to be >0"
 
-        fused_candidates = await self.retrieve_fused(query=query)
+        fused_candidates = await self.retrieve_fused(query=query, where=where)
         return await self.rank(
             query=query,
             documents=fused_candidates,
@@ -42,16 +38,20 @@ class Sherloque:
             )
         return ranked[:limit]
 
-    async def retrieve(self, *, query: str) -> list[list[Document]]:
+    async def retrieve(
+        self, *, query: str, where: dict | None = None
+    ) -> list[list[Document]]:
         retrieved = []
+        parsed_where = parse_metadata_filter(where) if where else None
         for retriever in self.retrievers:
-            retrieved.append(await retriever.retrieve(query=query))
+            retrieved.append(await retriever.retrieve(query=query, where=parsed_where))
         return retrieved
 
-    async def retrieve_fused(self, *, query: str) -> list[Document]:
-        retrieved = await self.retrieve(query=query)
+    async def retrieve_fused(
+        self, *, query: str, where: dict | None = None
+    ) -> list[Document]:
+        retrieved = await self.retrieve(query=query, where=where)
         return reciprocal_rank_fusion(retrieved)
-
 
 
 __all__ = [

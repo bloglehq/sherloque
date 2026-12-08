@@ -64,6 +64,7 @@ COMPOSITE_OPERATORS = {
     "$or": CompositeOperatorEnum.OR,
 }
 
+# TODO: add $neq, $nin operators
 PRIMITIVE_OPERATORS = {
     "$eq": PrimitiveOperatorEnum.EQ,
     "$gt": PrimitiveOperatorEnum.GT,
@@ -142,7 +143,9 @@ def _parse_field(key: str, value: object, path: str) -> PrimitiveMetadataFilterN
     return PrimitiveMetadataFilterNode(key=key, value=operand, operator=op)
 
 
-def _check_operand(op: PrimitiveOperatorEnum, operand: object, path: str) -> MetadataValue:
+def _check_operand(
+    op: PrimitiveOperatorEnum, operand: object, path: str
+) -> MetadataValue:
     # bool is a subclass of int, so it has to be ruled out explicitly
     is_number = isinstance(operand, (int, float)) and not isinstance(operand, bool)
     if op in ORDERING_OPERATORS:
