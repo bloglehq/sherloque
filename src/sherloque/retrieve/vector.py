@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
+from sherloque.metadata_filtering import MetadataFilterTreeNode
 from sherloque.model_providers import BaseModelProvider
 
 from .base import BaseRetriever
@@ -23,12 +24,23 @@ class VectorRetrieverConfig:
 
 
 class VectorRetriever(BaseRetriever):
-    def __init__(self, index: PostgresIndex, config: VectorRetrieverConfig, model_client: BaseModelProvider):
+    def __init__(
+        self,
+        index: PostgresIndex,
+        config: VectorRetrieverConfig,
+        model_client: BaseModelProvider,
+    ):
         self.index = index
         self.config = config
         self.model_client = model_client
 
-    async def retrieve(self, *, query: str, top_k: int | None = None) -> list[Document]:
+    async def retrieve(
+        self,
+        *,
+        query: str,
+        top_k: int | None = None,
+        where: MetadataFilterTreeNode | None = None,
+    ) -> list[Document]:
         top_k = self.config.top_k if top_k is None else top_k
 
         embeddings = await self.model_client.embed(
@@ -37,7 +49,9 @@ class VectorRetriever(BaseRetriever):
             normalize=True,
         )
         query_embedding = embeddings[0]
-        return await self.index.retrieve_vector(query_embedding=query_embedding, top_k=top_k)
+        return await self.index.retrieve_vector(
+            query_embedding=query_embedding, top_k=top_k, where=where
+        )
 
 
 __all__ = [

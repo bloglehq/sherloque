@@ -19,7 +19,7 @@ class BM25RetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         results = await retriever.retrieve(query="banana recipes", k1=0, b=0, top_k=0)
 
         index.retrieve_bm25.assert_awaited_once_with(
-            tokens=["banana", "recipe"], k1=0, b=0, top_k=0
+            tokens=["banana", "recipe"], k1=0, b=0, top_k=0, where=None
         )
         self.assertEqual(results, [document])
         self.assertIsNone(results[0].title)

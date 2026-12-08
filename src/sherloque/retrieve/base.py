@@ -2,11 +2,14 @@ from abc import ABC, abstractmethod
 from collections import defaultdict
 
 from sherloque.document import Document
+from sherloque.metadata_filtering import MetadataFilterTreeNode
 
 
 class BaseRetriever(ABC):
     @abstractmethod
-    async def retrieve(self, *, query: str) -> list[Document]: ...
+    async def retrieve(
+        self, *, query: str, where: MetadataFilterTreeNode | None = None
+    ) -> list[Document]: ...
 
 
 def reciprocal_rank_fusion(
@@ -15,7 +18,7 @@ def reciprocal_rank_fusion(
 ) -> list[Document]:
     scores: dict[str, float] = defaultdict(float)
     doc_titles: dict[str, str | None] = {}
-    doc_texts : dict[str, str] = {}
+    doc_texts: dict[str, str] = {}
 
     for results in retrievers_results:
         for rank, result in enumerate(results, start=1):
@@ -23,9 +26,10 @@ def reciprocal_rank_fusion(
             doc_titles[result.id] = result.title
             doc_texts[result.id] = result.text
 
-
     fused = [
-        Document(id=doc_id, title=doc_titles[doc_id], text=doc_texts[doc_id], score=score)
+        Document(
+            id=doc_id, title=doc_titles[doc_id], text=doc_texts[doc_id], score=score
+        )
         for doc_id, score in scores.items()
     ]
     return sorted(fused, key=lambda o: o.score, reverse=True)  # ty: ignore

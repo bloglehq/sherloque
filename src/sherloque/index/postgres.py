@@ -157,6 +157,13 @@ class PostgresIndex:
             for column in columns:
                 Index(f"{table.name}_{column}_idx", table.c[column])
 
+        Index(
+            "document_metadata_gin_idx",
+            self._document.c.metadata,
+            postgresql_using="gin",
+            postgresql_ops={"metadata": "jsonb_path_ops"},
+        )
+
         self._embedding_index = Index(
             "document_embedding_hnsw",
             self._document.c.embedding,
@@ -205,7 +212,6 @@ class PostgresIndex:
             for index in table.indexes:
                 index.create(connection, checkfirst=True)
 
-
     @staticmethod
     def _doc_hash(db_id, doc_full_text: str):
         payload = json.dumps(
@@ -214,7 +220,6 @@ class PostgresIndex:
             separators=(",", ":"),
         ).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
-
 
     def _bm25_statement(
         self,
@@ -279,16 +284,24 @@ class PostgresIndex:
         where: MetadataFilterTreeNode | None = None,
     ) -> list[Document]:
         async with self.engine.connect() as conn:
-            cur = await conn.execute(
-                self._bm25_statement(tokens, k1, b, top_k, where)
-            )
+            cur = await conn.execute(self._bm25_statement(tokens, k1, b, top_k, where))
             rows = [
-                Document(id=self._doc_hash(record[2], record[1]), title=record[0], text=record[1], score=record[3])
+                Document(
+                    id=self._doc_hash(record[2], record[1]),
+                    title=record[0],
+                    text=record[1],
+                    score=record[3],
+                )
                 for record in cur
             ]
         return rows
 
-    async def retrieve_vector(self, query_embedding: list[float], top_k: int, where: MetadataFilterTreeNode | None = None) -> list[Document]:
+    async def retrieve_vector(
+        self,
+        query_embedding: list[float],
+        top_k: int,
+        where: MetadataFilterTreeNode | None = None,
+    ) -> list[Document]:
         """Return indexed documents with cosine distance, lowest first."""
         # Bind a standard Postgres array, then cast on the server. This works
         # whether or not the borrowed engine has custom pgvector codecs.
@@ -302,6 +315,12 @@ class PostgresIndex:
             distance = self._document.c.embedding.op(
                 f"OPERATOR({quote(vector_schema)}.<=>)", return_type=Float
             )(query_vector)
+
+            if where is not None:
+                await conn.execute(
+                    text("SET LOCAL hnsw.iterative_scan = relaxed_order")
+                )
+
             stmt = (
                 select(
                     self._document.c._id.label("doc_id"),
@@ -313,13 +332,18 @@ class PostgresIndex:
                 .order_by(distance)
                 .limit(top_k)
             )
-            if where:
-                stmt = stmt.where(compile_metadata_filter(where, self._document.c.metadata))
-            rows = await conn.execute(
-                stmt, {"query_embedding": query_embedding}
-            )
+            if where is not None:
+                stmt = stmt.where(
+                    compile_metadata_filter(where, self._document.c.metadata)
+                )
+            rows = await conn.execute(stmt, {"query_embedding": query_embedding})
             return [
-                Document(id=self._doc_hash(row.doc_id, row.doc_full_text), title=row.doc_title, text=row.doc_full_text, score=1 - row.distance)
+                Document(
+                    id=self._doc_hash(row.doc_id, row.doc_full_text),
+                    title=row.doc_title,
+                    text=row.doc_full_text,
+                    score=1 - row.distance,
+                )
                 for row in rows
             ]
 

@@ -1,4 +1,5 @@
 import math
+import random
 import unittest
 from uuid import uuid4
 
@@ -205,6 +206,75 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 # Filtering must not change how rare "word" looks to BM25.
                 for row in lexical:
                     self.assertAlmostEqual(row.score, unfiltered[0].score)
+
+    async def test_filtered_vector_search_returns_every_match(self) -> None:
+        """HNSW must keep searching when the filter rejects its candidates.
+
+        200 documents, only 5 of them German. With a 10-candidate HNSW
+        shortlist, a plain index scan finds few or none of the 5.
+        """
+        # Force the HNSW plan and a small shortlist on every connection, so
+        # the planner can't sidestep the problem with an exact scan.
+        engine = create_async_engine(
+            get_settings().engine_async_str,
+            connect_args={"server_settings": {
+                "enable_seqscan": "off",
+                "enable_bitmapscan": "off",
+                "hnsw.ef_search": "10",
+            }},
+        )
+        self.addAsyncCleanup(engine.dispose)
+        index = PostgresIndex(engine, self.index.schema)
+        await index.initialize()
+
+        rng = random.Random(0)
+
+        def unit_vector() -> list[float]:
+            v = [rng.gauss(0, 1) for _ in range(index.EMBEDDING_DIMENSIONS)]
+            norm = math.sqrt(sum(x * x for x in v))
+            return [x / norm for x in v]
+
+        german = set(rng.sample(range(200), 5))
+        async with engine.begin() as connection:
+            await connection.execute(
+                index._document.insert(),
+                [
+                    {
+                        "full_text": f"doc {i}", "title": f"doc {i}", "len": 2,
+                        "embedding": unit_vector(),
+                        "metadata": {"lang": "de" if i in german else "en"},
+                    }
+                    for i in range(200)
+                ],
+            )
+        query_vector = unit_vector()
+        where = parse_metadata_filter({"lang": "de"})
+
+        # Control: without iterative scans the setup really loses matches.
+        # If this fails, the test no longer reproduces the problem.
+        async with engine.connect() as connection:
+            vector_schema = await index._get_vector_schema(connection)
+            plain = await connection.execute(
+                text(f"""
+                    SELECT count(*) FROM (
+                        SELECT _id FROM {index.schema}.document
+                        WHERE metadata @> '{{"lang": "de"}}'
+                        ORDER BY embedding OPERATOR({vector_schema}.<=>)
+                            CAST(CAST(:q AS float8[]) AS {vector_schema}.vector)
+                        LIMIT 5
+                    ) AS hits
+                """),
+                {"q": query_vector},
+            )
+            self.assertLess(plain.scalar_one(), 5)
+
+        rows = await index.retrieve_vector(query_vector, top_k=5, where=where)
+        self.assertEqual({row.title for row in rows}, {f"doc {i}" for i in german})
+
+        # SET LOCAL must not leak into the next query on a pooled connection.
+        async with engine.connect() as connection:
+            setting = await connection.execute(text("SHOW hnsw.iterative_scan"))
+            self.assertEqual(setting.scalar_one(), "off")
 
     async def test_reinitializing_preserves_data_and_restores_missing_indexes(self) -> None:
         await self.index.initialize()
