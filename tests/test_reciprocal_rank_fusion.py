@@ -11,7 +11,10 @@ class ReciprocalRankFusionTests(unittest.TestCase):
             Document(id="two", title="Two", text="Second document", score=0.8),
         ]
         second = [
-            Document(id="two", title="Two", text="Second document", score=0.95),
+            Document(
+                id="two", title="Two", text="Second document",
+                metadata={"lang": "en"}, score=0.95,
+            ),
             Document(id="three", title="Three", text="Third document", score=0.7),
         ]
 
@@ -21,6 +24,7 @@ class ReciprocalRankFusionTests(unittest.TestCase):
         self.assertAlmostEqual(results[0].score, 1 / 62 + 1 / 61)
         self.assertEqual(results[0].title, "Two")
         self.assertEqual(results[0].text, "Second document")
+        self.assertEqual(results[0].metadata, {"lang": "en"})
         self.assertIsNot(results[0], first[1])
         self.assertEqual(first[1].score, 0.8)
         self.assertEqual(second[0].score, 0.95)

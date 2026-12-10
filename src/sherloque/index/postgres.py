@@ -260,6 +260,7 @@ class PostgresIndex:
                 d.c.title.label("doc_title"),
                 d.c.full_text.label("doc_full_text"),
                 d.c._id.label("doc_id"),
+                d.c.metadata.label("doc_metadata"),
                 score,
             )
             .select_from(
@@ -287,12 +288,13 @@ class PostgresIndex:
             cur = await conn.execute(self._bm25_statement(tokens, k1, b, top_k, where))
             rows = [
                 Document(
-                    id=self._doc_hash(record[2], record[1]),
-                    title=record[0],
-                    text=record[1],
-                    score=record[3],
+                    id=self._doc_hash(row.doc_id, row.doc_full_text),
+                    title=row.doc_title,
+                    text=row.doc_full_text,
+                    metadata=row.doc_metadata,
+                    score=row.score,
                 )
-                for record in cur
+                for row in cur
             ]
         return rows
 
@@ -326,6 +328,7 @@ class PostgresIndex:
                     self._document.c._id.label("doc_id"),
                     self._document.c.title.label("doc_title"),
                     self._document.c.full_text.label("doc_full_text"),
+                    self._document.c.metadata.label("doc_metadata"),
                     distance.label("distance"),
                 )
                 .where(self._document.c.embedding.is_not(None))
@@ -342,6 +345,7 @@ class PostgresIndex:
                     id=self._doc_hash(row.doc_id, row.doc_full_text),
                     title=row.doc_title,
                     text=row.doc_full_text,
+                    metadata=row.doc_metadata,
                     score=1 - row.distance,
                 )
                 for row in rows
