@@ -17,19 +17,16 @@ def reciprocal_rank_fusion(
     k: int = 60,
 ) -> list[Document]:
     scores: dict[str, float] = defaultdict(float)
-    doc_titles: dict[str, str | None] = {}
-    doc_texts: dict[str, str] = {}
+    docs: dict[str, Document] = {}
 
     for results in retrievers_results:
         for rank, result in enumerate(results, start=1):
             scores[result.id] += 1 / (k + rank)
-            doc_titles[result.id] = result.title
-            doc_texts[result.id] = result.text
+            docs[result.id] = result
 
+    # model_copy keeps every other field (title, text, metadata, ...).
     fused = [
-        Document(
-            id=doc_id, title=doc_titles[doc_id], text=doc_texts[doc_id], score=score
-        )
+        docs[doc_id].model_copy(update={"score": score})
         for doc_id, score in scores.items()
     ]
     return sorted(fused, key=lambda o: o.score, reverse=True)  # ty: ignore

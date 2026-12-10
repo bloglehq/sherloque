@@ -43,7 +43,8 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
                         title TEXT,
                         full_text TEXT NOT NULL,
                         len INTEGER NOT NULL,
-                        embedding VECTOR(768)
+                        embedding VECTOR(768),
+                        metadata JSONB
                     )
                     """
                 )

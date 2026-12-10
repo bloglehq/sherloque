@@ -206,6 +206,13 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 # Filtering must not change how rare "word" looks to BM25.
                 for row in lexical:
                     self.assertAlmostEqual(row.score, unfiltered[0].score)
+                for row in lexical + dense:
+                    self.assertEqual(row.metadata, documents[row.title])
+
+        # A document without metadata comes back with metadata=None.
+        untagged = [row for row in unfiltered if row.title == "No metadata"]
+        self.assertEqual(len(untagged), 1)
+        self.assertIsNone(untagged[0].metadata)
 
     async def test_filtered_vector_search_returns_every_match(self) -> None:
         """HNSW must keep searching when the filter rejects its candidates.
