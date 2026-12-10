@@ -14,7 +14,7 @@ class DefaultSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=Path(__file__).parent / ".env",
         env_file_encoding="utf-8",
-        case_sensitive=False
+        case_sensitive=False,
     )
 
     # Database
@@ -38,7 +38,7 @@ class DefaultSettings(BaseSettings):
     # 3rd party
     fireworks_api_key: str | None = None
     openrouter_api_key: str | None = None
-    openrouter_embed_model: str = "openai/text-embedding-3-small"
+    openrouter_embed_model: str = "qwen/qwen3-embedding-4b"
     openrouter_rerank_model: str = "cohere/rerank-v3.5"
 
 
@@ -46,14 +46,14 @@ class Settings(DefaultSettings):
     pass
 
 
-@lru_cache()
+@lru_cache
 def get_settings() -> Settings:
     env_file = Path(__file__).parent.parent / ".env"
     load_dotenv(dotenv_path=env_file)
     return Settings()
 
 
-@lru_cache()
+@lru_cache
 def get_async_engine() -> AsyncEngine:
     settings = get_settings()
     engine = create_async_engine(
@@ -73,7 +73,7 @@ def get_async_engine() -> AsyncEngine:
     return engine
 
 
-@lru_cache()
+@lru_cache
 def get_async_lifespan():
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -85,7 +85,7 @@ def get_async_lifespan():
 
 __all__ = [
     "Settings",
-    "get_settings",
     "get_async_engine",
     "get_async_lifespan",
+    "get_settings",
 ]
