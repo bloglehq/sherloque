@@ -168,6 +168,12 @@ class FilterParserRejectsBadInputTests(unittest.TestCase):
     def test_rejects_non_string_key(self):
         self.assert_rejected({"int key": {1: "published"}})
 
+    def test_rejects_ordering_on_nan(self):
+        self.assert_rejected({
+            "nan gt": {"length": {"$gt": float('nan')}},
+            "nan lte": {"length": {"$lte": float('nan')}},
+        })
+
 
 class FilterParserAcceptsNumbersTests(unittest.TestCase):
     """Guards against the rejection rules above being too strict."""

@@ -12,6 +12,8 @@ Grammar (https://docs.trychroma.com/docs/querying-collections/metadata-filtering
 Every dict holds exactly one key, and $and / $or need at least two children.
 """
 
+import math
+
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -158,6 +160,11 @@ def _check_operand(
         raise InvalidMetadataFilterTypeError(
             f"{path}: expected a str, int, float or bool value, "
             f"got {_type_name(operand)}"
+        )
+    if isinstance(operand, (int, float)) and not math.isfinite(operand):
+        raise InvalidMetadataFilterSyntaxError(
+            f"{path}: expected a int or float value, got {operand}" if op in ORDERING_OPERATORS
+            else f"{path}: expected a str, int, float or bool value, got {operand}"
         )
     return operand
 
