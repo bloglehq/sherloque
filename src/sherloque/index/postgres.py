@@ -323,7 +323,7 @@ class PostgresIndex:
                     text("SET LOCAL hnsw.iterative_scan = relaxed_order")
                 )
 
-            stmt = (
+            nearest = (
                 select(
                     self._document.c._id.label("doc_id"),
                     self._document.c.title.label("doc_title"),
@@ -336,9 +336,16 @@ class PostgresIndex:
                 .limit(top_k)
             )
             if where is not None:
-                stmt = stmt.where(
+                nearest = nearest.where(
                     compile_metadata_filter(where, self._document.c.metadata)
                 )
+            # relaxed_order can return rows slightly out of distance order,
+            # and rank fusion scores by position. Re-sort the top_k rows
+            # outside the index scan. MATERIALIZED stops Postgres from
+            # inlining the CTE, which would merge the two ORDER BYs back
+            # into one.
+            candidates = nearest.cte("candidates").prefix_with("MATERIALIZED")
+            stmt = select(candidates).order_by(candidates.c.distance)
             rows = await conn.execute(stmt, {"query_embedding": query_embedding})
             return [
                 Document(
