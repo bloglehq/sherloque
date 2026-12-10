@@ -277,6 +277,10 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         rows = await index.retrieve_vector(query_vector, top_k=5, where=where)
         self.assertEqual({row.title for row in rows}, {f"doc {i}" for i in german})
+        # relaxed_order can hand rows back out of distance order; callers
+        # (rank fusion) rely on position, so the result must be re-sorted.
+        scores = [row.score for row in rows]
+        self.assertEqual(scores, sorted(scores, reverse=True))
 
         # SET LOCAL must not leak into the next query on a pooled connection.
         async with engine.connect() as connection:
