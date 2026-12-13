@@ -88,6 +88,11 @@ class OpenRouterModelProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(vectors[0], [0.6, 0.8])
         self.assertEqual(vectors[1], [0.0, 1.0])
 
+    async def test_index_model_overrides_provider_default_for_one_request(self):
+        await self.provider.embed(documents=["first", "second"], model="index/model")
+        self.assertEqual(json.loads(self.requests[0].content)["model"], "index/model")
+        self.assertEqual(self.provider.embed_model, "test/embedder")
+
     async def test_embed_can_return_raw_vectors(self) -> None:
         vectors = await self.provider.embed(
             documents=["first", "second"],

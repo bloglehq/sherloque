@@ -106,8 +106,8 @@ class BM25RetrieverTests(DatabaseTestCase):
                 await connection.execute(
                     text(
                         """
-                        INSERT INTO document (title, full_text, len)
-                        VALUES (NULL, 'Untitled astronomy note', 3)
+                        INSERT INTO document (url, full_text, len)
+                        VALUES ('example://untitled', 'Untitled astronomy note', 3)
                         RETURNING _id
                         """
                     )
