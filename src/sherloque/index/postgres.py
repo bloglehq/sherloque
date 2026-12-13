@@ -2,11 +2,12 @@ import hashlib
 import json
 
 from pgvector.sqlalchemy import Vector
+from pydantic import BaseModel, Field
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
-    Connection,
     Float,
     ForeignKey,
     Index,
@@ -19,12 +20,12 @@ from sqlalchemy import (
     bindparam,
     cast,
     func,
+    inspect,
     select,
     text,
     true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.ext.asyncio.engine import AsyncEngine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.schema import CreateSchema
@@ -33,6 +34,43 @@ from sherloque.document import Document
 from sherloque.metadata_filtering import MetadataFilterTreeNode
 
 from .postgres_metadata_filter import compile_metadata_filter
+
+
+class EmbeddingConfig(BaseModel, frozen=True, extra="forbid", strict=True):
+    model: str = Field(pattern=r"\S")
+    # pgvector HNSW supports up to 2,000 dimensions for vector.
+    dim: int = Field(gt=0, le=2000)
+    normalize: bool
+
+
+class IndexConfig(BaseModel, frozen=True, extra="forbid", strict=True):
+    embedding: EmbeddingConfig | None = None
+
+    @property
+    def embeddings_enabled(self) -> bool:
+        return self.embedding is not None
+
+    def require_embedding(self) -> EmbeddingConfig:
+        if self.embedding is None:
+            raise ValueError(
+                "Vector retrieval requires an index with embeddings enabled"
+            )
+        return self.embedding
+
+
+def _validate_schema(schema: str) -> None:
+    if not schema or "\x00" in schema or len(schema.encode("utf-8")) > 63:
+        raise ValueError("schema must contain 1–63 UTF-8 bytes and no null bytes")
+
+
+def _config_table(metadata: MetaData) -> Table:
+    return Table(
+        "index_config",
+        metadata,
+        Column("singleton", Boolean, primary_key=True, server_default=true()),
+        Column("config", JSONB, nullable=False),
+        CheckConstraint("singleton"),
+    )
 
 
 class _SchemaVector(Vector):
@@ -54,19 +92,25 @@ def _compile_schema_vector(vector_type, compiler, **_kwargs):
 class PostgresIndex:
     """A Postgres search index using an application-owned async engine.
 
-    Initialization creates missing objects; it does not migrate existing tables.
+    Use create() for a new schema or open() for an existing index.
     The caller remains responsible for disposing the engine.
     """
 
-    EMBEDDING_DIMENSIONS = 768
-
-    def __init__(self, engine: AsyncEngine, schema: str):
-        if not schema or "\x00" in schema or len(schema.encode("utf-8")) > 63:
-            raise ValueError("schema must contain 1–63 UTF-8 bytes and no null bytes")
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        schema: str,
+        config: IndexConfig,
+        *,
+        vector_schema: str,
+    ):
         self.engine = engine
         self.schema = schema
+        self._config = config
         self._metadata = MetaData(schema=schema)
-
+        self._index_config = _config_table(self._metadata)
+        self._vector_schema = vector_schema
+        dim = config.embedding.dim if config.embedding else 768
         self._document = Table(
             "document",
             self._metadata,
@@ -75,7 +119,7 @@ class PostgresIndex:
             Column("url", Text),
             Column("title", Text),
             Column("len", Integer, nullable=False),
-            Column("embedding", Vector(self.EMBEDDING_DIMENSIONS)),
+            Column("embedding", _SchemaVector(dim, vector_schema)),
             Column("metadata", JSONB),
             CheckConstraint("len >= 0"),
             CheckConstraint("url IS NOT NULL OR title IS NOT NULL"),
@@ -164,53 +208,95 @@ class PostgresIndex:
             postgresql_ops={"metadata": "jsonb_path_ops"},
         )
 
-        self._embedding_index = Index(
-            "document_embedding_hnsw",
-            self._document.c.embedding,
-            postgresql_using="hnsw",
-            postgresql_ops={"embedding": "vector_cosine_ops"},
-        )
+        if config.embeddings_enabled:
+            quote = engine.dialect.identifier_preparer.quote_identifier
+            Index(
+                "document_embedding_hnsw",
+                self._document.c.embedding,
+                postgresql_using="hnsw",
+                postgresql_ops={
+                    "embedding": f"{quote(vector_schema)}.vector_cosine_ops"
+                },
+            )
 
-    async def initialize(self) -> None:
-        """Create the schema, pgvector extension, tables, and indexes atomically.
+    @property
+    def config(self) -> IndexConfig:
+        return self._config
 
-        The database role needs permission to create the schema and, if pgvector
-        is not already installed, the extension. Existing pgvector installations
-        are reused in their original schema.
-        """
-        async with self.engine.begin() as connection:
-            await connection.execute(CreateSchema(self.schema, if_not_exists=True))
+    @classmethod
+    async def create(
+        cls, engine: AsyncEngine, schema: str, config: IndexConfig
+    ) -> "PostgresIndex":
+        """Atomically create a new index. Any existing schema is an error."""
+        _validate_schema(schema)
+        async with engine.begin() as connection:
+            await connection.execute(CreateSchema(schema))
             await connection.execute(
                 text("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
             )
-            vector_schema = await self._get_vector_schema(connection)
-            self._document.c.embedding.type = _SchemaVector(
-                self.EMBEDDING_DIMENSIONS, vector_schema
-            )
-            quote = connection.dialect.identifier_preparer.quote_identifier
-            self._embedding_index.dialect_options["postgresql"]["ops"] = {
-                "embedding": f"{quote(vector_schema)}.vector_cosine_ops",
-            }
-            await connection.run_sync(self._create_tables_and_indexes)
-
-    async def _get_vector_schema(self, connection: AsyncConnection) -> str:
-        return (
+            vector_schema = (
+                await connection.execute(
+                    text("""
+                SELECT n.nspname
+                FROM pg_catalog.pg_extension e
+                JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+                WHERE e.extname = 'vector'
+            """)
+                )
+            ).scalar_one()
+            index = cls(engine, schema, config, vector_schema=vector_schema)
+            await connection.run_sync(index._metadata.create_all, checkfirst=False)
             await connection.execute(
-                text("""
-                    SELECT n.nspname
-                    FROM pg_catalog.pg_extension e
-                    JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
-                    WHERE e.extname = 'vector'
-                """)
+                index._index_config.insert().values(
+                    config=config.model_dump(mode="json")
+                )
             )
-        ).scalar_one()
+        return index
 
-    def _create_tables_and_indexes(self, connection: Connection) -> None:
-        self._metadata.create_all(connection)
-        # create_all skips indexes on tables that already exist.
-        for table in self._metadata.tables.values():
-            for index in table.indexes:
-                index.create(connection, checkfirst=True)
+    @classmethod
+    async def open(cls, engine: AsyncEngine, schema: str) -> "PostgresIndex":
+        """Load an existing index without creating, migrating or repairing it."""
+        _validate_schema(schema)
+        table = _config_table(MetaData(schema=schema))
+        async with engine.connect() as connection:
+            tables = await connection.run_sync(
+                lambda conn: inspect(conn).get_table_names(schema=schema)
+            )
+            if table.name not in tables:
+                raise ValueError(f"No Sherloque index in schema {schema!r}")
+            rows = (await connection.execute(select(table.c.config).limit(2))).all()
+            if len(rows) != 1:
+                raise ValueError("Expected exactly one index configuration")
+            config = IndexConfig.model_validate(rows[0].config)
+            # Read the actual vector type namespace and dimensions, independent
+            # of the connection's search_path.
+            column = (
+                await connection.execute(
+                    text("""
+                SELECT v.nspname, a.atttypmod
+                FROM pg_catalog.pg_attribute a
+                JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+                JOIN pg_catalog.pg_namespace v ON v.oid = t.typnamespace
+                JOIN pg_catalog.pg_extension e ON e.extnamespace = v.oid
+                WHERE n.nspname = :schema AND c.relname = 'document'
+                  AND a.attname = 'embedding' AND NOT a.attisdropped
+                  AND t.typname = 'vector' AND e.extname = 'vector'
+            """),
+                    {"schema": schema},
+                )
+            ).one_or_none()
+            if column is None:
+                raise ValueError(f"Missing vector column in schema {schema!r}")
+            index = cls(engine, schema, config, vector_schema=column.nspname)
+            if column.atttypmod != index._document.c.embedding.type.dim:
+                raise ValueError(
+                    "Embedding dimensions do not match index configuration"
+                )
+            if any(t.name not in tables for t in index._metadata.tables.values()):
+                raise ValueError(f"Incomplete Sherloque index in schema {schema!r}")
+            return index
 
     @staticmethod
     def _doc_hash(db_id, doc_full_text: str):
@@ -304,14 +390,18 @@ class PostgresIndex:
         top_k: int,
         where: MetadataFilterTreeNode | None = None,
     ) -> list[Document]:
-        """Return indexed documents with cosine distance, lowest first."""
+        """Return indexed documents by decreasing cosine similarity."""
+        embedding = self.config.require_embedding()
+        if len(query_embedding) != embedding.dim:
+            raise ValueError(f"Expected a query embedding of dimension {embedding.dim}")
+
         # Bind a standard Postgres array, then cast on the server. This works
         # whether or not the borrowed engine has custom pgvector codecs.
         async with self.engine.connect() as conn:
-            vector_schema = await self._get_vector_schema(conn)
+            vector_schema = self._vector_schema
             query_vector = cast(
                 bindparam("query_embedding", type_=ARRAY(Float)),
-                _SchemaVector(self.EMBEDDING_DIMENSIONS, vector_schema),
+                self._document.c.embedding.type,
             )
             quote = conn.dialect.identifier_preparer.quote_identifier
             distance = self._document.c.embedding.op(
@@ -360,5 +450,7 @@ class PostgresIndex:
 
 
 __all__ = [
+    "EmbeddingConfig",
+    "IndexConfig",
     "PostgresIndex",
 ]

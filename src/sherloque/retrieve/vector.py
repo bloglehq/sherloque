@@ -10,12 +10,9 @@ from .base import BaseRetriever
 # Qwen3-Embedding is asymmetric via INSTRUCTIONS (not nomic-style prefixes):
 # documents are embedded raw, queries are wrapped as
 #   `Instruct: {task}\nQuery: {query}`.
-# DB embeddings are MRL-truncated to 768 dims and L2-normalized; the query
-# vector must match (same dimensions + normalization) for cosine to be valid.
 QWEN3_QUERY_TASK = (
     "Given a search query, retrieve relevant documents that answer the query"
 )
-EMBED_DIM = PostgresIndex.EMBEDDING_DIMENSIONS
 
 
 @dataclass
@@ -30,6 +27,7 @@ class VectorRetriever(BaseRetriever):
         config: VectorRetrieverConfig,
         model_client: BaseModelProvider,
     ):
+        self.embedding = index.config.require_embedding()
         self.index = index
         self.config = config
         self.model_client = model_client
@@ -42,11 +40,13 @@ class VectorRetriever(BaseRetriever):
         where: MetadataFilterTreeNode | None = None,
     ) -> list[Document]:
         top_k = self.config.top_k if top_k is None else top_k
-
+        if "qwen3-embedding" in self.embedding.model.lower():
+            query = f"Instruct: {QWEN3_QUERY_TASK}\nQuery: {query}"
         embeddings = await self.model_client.embed(
-            documents=[f"Instruct: {QWEN3_QUERY_TASK}\nQuery: {query}"],
-            dimensions=EMBED_DIM,
-            normalize=True,
+            documents=[query],
+            model=self.embedding.model,
+            dimensions=self.embedding.dim,
+            normalize=self.embedding.normalize,
         )
         query_embedding = embeddings[0]
         return await self.index.retrieve_vector(

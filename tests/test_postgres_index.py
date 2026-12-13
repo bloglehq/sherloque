@@ -4,22 +4,35 @@ import unittest
 from uuid import uuid4
 
 from sqlalchemy import event, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import DropSchema
 
 from sherloque.config import get_settings
 from sherloque.document import Document
-from sherloque.index import PostgresIndex
+from sherloque.index import EmbeddingConfig, IndexConfig, PostgresIndex
 from sherloque.metadata_filtering import parse_metadata_filter
 from sherloque.retrieve import reciprocal_rank_fusion
+from tests.database import EMBED_DIM, HYBRID
 
 
-class PostgresIndexValidationTests(unittest.TestCase):
-    def test_rejects_schema_names_postgres_cannot_preserve(self) -> None:
+class PostgresIndexValidationTests(unittest.IsolatedAsyncioTestCase):
+    def test_config_is_validated_and_immutable(self):
+        for model, dim in [(" ", 2), ("custom", 0), ("custom", 2001)]:
+            with self.subTest(model=model, dim=dim), self.assertRaises(ValueError):
+                EmbeddingConfig(model=model, dim=dim, normalize=True)
+        config = IndexConfig(embedding=EmbeddingConfig(model="custom", dim=2, normalize=True))
+        with self.assertRaises(ValueError):
+            config.embedding.dim = 3
+        with self.assertRaises(ValueError):
+            config.embedding = None
+
+    async def test_rejects_schema_names_postgres_cannot_preserve(self) -> None:
         for schema in ("", "bad\x00name", "a" * 64, "é" * 32):
             with self.subTest(schema=schema), self.assertRaises(ValueError):
-                PostgresIndex(None, schema)
+                await PostgresIndex.create(None, schema, HYBRID)
+            with self.assertRaises(ValueError):
+                await PostgresIndex.open(None, schema)
 
 
 class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -30,7 +43,9 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.skipTest("test database is not configured")
         self.engine = create_async_engine(database_url)
         self.schemas = [f"sherloque_index_test_{uuid4().hex}"]
-        self.index = PostgresIndex(self.engine, self.schemas[0])
+
+    async def create_index(self):
+        self.index = await PostgresIndex.create(self.engine, self.schemas[0], HYBRID)
 
     async def asyncTearDown(self) -> None:
         if not hasattr(self, "engine"):
@@ -45,7 +60,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await self.engine.dispose()
 
     async def test_creates_lexical_and_vector_structures(self) -> None:
-        await self.index.initialize()
+        await self.create_index()
 
         async with self.engine.connect() as connection:
             tables = await connection.run_sync(
@@ -53,7 +68,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 set(tables),
-                {"document", "token", "token_position", "term_doc_stats", "link"},
+                {"index_config", "document", "token", "token_position", "term_doc_stats", "link"},
             )
             embedding = (
                 await connection.execute(
@@ -89,7 +104,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("token_position_doc_id_idx", definitions)
 
     async def test_bm25_uses_the_index_schema(self) -> None:
-        await self.index.initialize()
+        await self.create_index()
 
         # The engine's search_path does not contain this index's schema.
         self.assertEqual(await self.index.retrieve_bm25(["word"], 1.5, 0.75, 10), [])
@@ -98,11 +113,11 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # Quotes and a bind-like colon must remain literal identifier characters.
         schema = f':literal "{uuid4().hex}'
         self.schemas.append(schema)
-        other = PostgresIndex(self.engine, schema)
-        query_vector = [1.0] + [0.0] * (self.index.EMBEDDING_DIMENSIONS - 1)
+        await self.create_index()
+        other = await PostgresIndex.create(self.engine, schema, HYBRID)
+        query_vector = [1.0] + [0.0] * (EMBED_DIM - 1)
 
         for index, title in ((self.index, "First index"), (other, "Second index")):
-            await index.initialize()
             async with self.engine.begin() as connection:
                 doc_id = (
                     await connection.execute(
@@ -160,8 +175,8 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_retrieval_applies_metadata_filter(self) -> None:
-        await self.index.initialize()
-        query_vector = [1.0] + [0.0] * (self.index.EMBEDDING_DIMENSIONS - 1)
+        await self.create_index()
+        query_vector = [1.0] + [0.0] * (EMBED_DIM - 1)
         documents = {
             "English book": {"lang": "en", "pages": 300},
             "German book": {"lang": "de", "pages": 120},
@@ -231,13 +246,12 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             }},
         )
         self.addAsyncCleanup(engine.dispose)
-        index = PostgresIndex(engine, self.index.schema)
-        await index.initialize()
+        index = await PostgresIndex.create(engine, self.schemas[0], HYBRID)
 
         rng = random.Random(0)
 
         def unit_vector() -> list[float]:
-            v = [rng.gauss(0, 1) for _ in range(index.EMBEDDING_DIMENSIONS)]
+            v = [rng.gauss(0, 1) for _ in range(EMBED_DIM)]
             norm = math.sqrt(sum(x * x for x in v))
             return [x / norm for x in v]
 
@@ -260,7 +274,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # Control: without iterative scans the setup really loses matches.
         # If this fails, the test no longer reproduces the problem.
         async with engine.connect() as connection:
-            vector_schema = await index._get_vector_schema(connection)
+            vector_schema = index._vector_schema
             plain = await connection.execute(
                 text(f"""
                     SELECT count(*) FROM (
@@ -287,8 +301,8 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             setting = await connection.execute(text("SHOW hnsw.iterative_scan"))
             self.assertEqual(setting.scalar_one(), "off")
 
-    async def test_reinitializing_preserves_data_and_restores_missing_indexes(self) -> None:
-        await self.index.initialize()
+    async def test_open_preserves_data_without_repairing_missing_indexes(self) -> None:
+        await self.create_index()
         async with self.engine.begin() as connection:
             await connection.execute(
                 self.index._document.insert().values(
@@ -302,7 +316,10 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 ).drop(conn)
             )
 
-        await self.index.initialize()
+        with self.assertRaises(ProgrammingError):
+            await PostgresIndex.create(self.engine, self.index.schema, IndexConfig())
+        self.index = await PostgresIndex.open(self.engine, self.index.schema)
+        self.assertEqual(self.index.config, HYBRID)
 
         async with self.engine.connect() as connection:
             self.assertEqual(
@@ -314,10 +331,10 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "document", schema=self.index.schema
                 )
             )
-            self.assertIn("document_title_idx", {index["name"] for index in indexes})
+            self.assertNotIn("document_title_idx", {index["name"] for index in indexes})
 
     async def test_foreign_keys_and_constraints_are_enforced(self) -> None:
-        await self.index.initialize()
+        await self.create_index()
         async with self.engine.begin() as connection:
             doc_id = (
                 await connection.execute(
@@ -360,9 +377,8 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_indexes_in_different_schemas_are_isolated(self) -> None:
         self.schemas.append(f"sherloque_index_test_{uuid4().hex}")
-        other = PostgresIndex(self.engine, self.schemas[-1])
-        await self.index.initialize()
-        await other.initialize()
+        other = await PostgresIndex.create(self.engine, self.schemas[-1], IndexConfig())
+        await self.create_index()
 
         async with self.engine.begin() as connection:
             await connection.execute(
@@ -373,9 +389,8 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_quoted_schema_names_are_literal_identifiers(self) -> None:
         schema = f'index"; -- {uuid4().hex}'
         self.schemas.append(schema)
-        index = PostgresIndex(self.engine, schema)
-
-        await index.initialize()
+        await PostgresIndex.create(self.engine, schema, HYBRID)
+        await PostgresIndex.open(self.engine, schema)
 
         async with self.engine.connect() as connection:
             tables = await connection.run_sync(
@@ -388,7 +403,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             before = (await connection.execute(text("SHOW search_path"))).scalar_one()
         original_pool = self.engine.pool
 
-        await self.index.initialize()
+        await self.create_index()
 
         async with self.engine.connect() as connection:
             after = (await connection.execute(text("SHOW search_path"))).scalar_one()
@@ -404,8 +419,8 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         event.listen(self.engine.sync_engine, "before_cursor_execute", capture)
         try:
-            await self.index.initialize()
-            vector = [1.0] + [0.0] * (self.index.EMBEDDING_DIMENSIONS - 1)
+            await self.create_index()
+            vector = [1.0] + [0.0] * (EMBED_DIM - 1)
             self.assertEqual(await self.index.retrieve_vector(vector, 10), [])
         finally:
             event.remove(self.engine.sync_engine, "before_cursor_execute", capture)
@@ -415,7 +430,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotRegex(statement, r"\bset\s+(?:(?:local|session)\s+)?search_path\b")
 
     async def test_qualified_vector_operator_can_use_hnsw_index(self) -> None:
-        await self.index.initialize()
+        await self.create_index()
         queries = []
 
         def capture(conn, cursor, statement, parameters, context, executemany):
@@ -424,7 +439,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         event.listen(self.engine.sync_engine, "before_cursor_execute", capture)
         try:
-            vector = [1.0] + [0.0] * (self.index.EMBEDDING_DIMENSIONS - 1)
+            vector = [1.0] + [0.0] * (EMBED_DIM - 1)
             await self.index.retrieve_vector(vector, 10)
         finally:
             event.remove(self.engine.sync_engine, "before_cursor_execute", capture)
@@ -447,7 +462,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         else:
             self.fail(f"Qualified vector query could not use the HNSW index: {plan}")
 
-    async def test_failed_initialization_rolls_back_schema_and_tables(self) -> None:
+    async def test_failed_creation_rolls_back_schema_and_tables(self) -> None:
         def fail_after_document(conn, cursor, statement, parameters, context, executemany):
             if statement.lstrip().startswith("CREATE TABLE") and ".token (" in statement:
                 raise RuntimeError("Simulated DDL failure")
@@ -455,11 +470,81 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         event.listen(self.engine.sync_engine, "before_cursor_execute", fail_after_document)
         try:
             with self.assertRaisesRegex(RuntimeError, "Simulated DDL failure"):
-                await self.index.initialize()
+                await self.create_index()
         finally:
             event.remove(self.engine.sync_engine, "before_cursor_execute", fail_after_document)
 
         async with self.engine.connect() as connection:
             schemas = await connection.run_sync(lambda conn: inspect(conn).get_schema_names())
-        self.assertNotIn(self.index.schema, schemas)
-        await self.index.initialize()
+        self.assertNotIn(self.schemas[0], schemas)
+        await self.create_index()
+
+    async def test_lexical_index_has_nullable_vector_but_no_vector_search(self):
+        schema = self.schemas[0]
+        await PostgresIndex.create(self.engine, schema, IndexConfig())
+        index = await PostgresIndex.open(self.engine, schema)
+        self.assertFalse(index.config.embeddings_enabled)
+        async with self.engine.begin() as conn:
+            await conn.execute(index._document.insert().values(title="a", full_text="a", len=1))
+            indexes = await conn.run_sync(
+                lambda c: inspect(c).get_indexes("document", schema=schema)
+            )
+            self.assertNotIn("document_embedding_hnsw", {i["name"] for i in indexes})
+        with self.assertRaisesRegex(ValueError, "embeddings enabled"):
+            await index.retrieve_vector([1.0], 1)
+
+    async def test_reopen_custom_config_on_fresh_engine(self):
+        config = IndexConfig(embedding=EmbeddingConfig(model="custom", dim=2, normalize=False))
+        index = await PostgresIndex.create(self.engine, self.schemas[0], config)
+        async with self.engine.begin() as conn:
+            await conn.execute(index._document.insert().values(
+                title="a", full_text="a", len=1, embedding=[1, 0]
+            ))
+        engine = create_async_engine(get_settings().engine_async_str)
+        self.addAsyncCleanup(engine.dispose)
+        opened = await PostgresIndex.open(engine, index.schema)
+        self.assertEqual(opened.config, config)
+        self.assertEqual((await opened.retrieve_vector([1, 0], 1))[0].title, "a")
+        with self.assertRaisesRegex(ValueError, "dimension"):
+            await opened.retrieve_vector([1], 1)
+
+    async def test_missing_or_unrelated_schema(self):
+        schema = self.schemas[0]
+        with self.assertRaises(ValueError):
+            await PostgresIndex.open(self.engine, schema)
+        async with self.engine.begin() as conn:
+            await conn.execute(text(f"CREATE SCHEMA {schema}"))
+        with self.assertRaises(ValueError):
+            await PostgresIndex.open(self.engine, schema)
+        with self.assertRaises(ProgrammingError):
+            await self.create_index()
+
+    async def test_config_is_a_single_valid_row(self):
+        await self.create_index()
+        table = self.index._index_config
+        with self.assertRaises(IntegrityError):
+            async with self.engine.begin() as conn:
+                await conn.execute(table.insert().values(singleton=False, config={}))
+        async with self.engine.begin() as conn:
+            await conn.execute(table.update().values(config={"embedding": {"dim": -1}}))
+        with self.assertRaises(ValueError):
+            await PostgresIndex.open(self.engine, self.index.schema)
+        async with self.engine.begin() as conn:
+            await conn.execute(table.delete())
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            await PostgresIndex.open(self.engine, self.index.schema)
+
+    async def test_open_rejects_mismatched_dimensions_and_missing_tables(self):
+        await self.create_index()
+        table = self.index._index_config
+        async with self.engine.begin() as conn:
+            await conn.execute(table.update().values(config={
+                "embedding": {"model": "custom", "dim": 2, "normalize": False}
+            }))
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            await PostgresIndex.open(self.engine, self.index.schema)
+        async with self.engine.begin() as conn:
+            await conn.execute(table.update().values(config=HYBRID.model_dump()))
+            await conn.run_sync(self.index._link.drop)
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            await PostgresIndex.open(self.engine, self.index.schema)

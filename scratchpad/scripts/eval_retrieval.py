@@ -62,8 +62,8 @@ import sys
 import time
 from pathlib import Path
 
-import ir_datasets
 import httpx
+import ir_datasets
 from dotenv import load_dotenv
 from ranx import Qrels, Run, evaluate
 from sqlalchemy import text
@@ -79,8 +79,8 @@ if str(SRC_DIR) not in sys.path:
 load_dotenv(SRC_DIR / ".env")
 
 from sherloque.config import get_async_engine, get_settings  # noqa: E402
-from sherloque.index import PostgresIndex  # noqa: E402
 from sherloque.crawler.base import CrawlerBase  # noqa: E402
+from sherloque.index import PostgresIndex  # noqa: E402
 from sherloque.model_providers import (  # noqa: E402
     BaseModelProvider,
     FireworksModelProvider,
@@ -208,9 +208,7 @@ def create_models(args, settings) -> tuple[BaseModelProvider, BaseModelProvider]
             ),
         )
     else:
-        embedding_model = FireworksModelProvider(
-            api_key=settings.fireworks_api_key
-        )
+        embedding_model = FireworksModelProvider(api_key=settings.fireworks_api_key)
 
     if args.reranker_provider == "openrouter":
         if isinstance(embedding_model, OpenRouterModelProvider):
@@ -219,12 +217,10 @@ def create_models(args, settings) -> tuple[BaseModelProvider, BaseModelProvider]
             rerank_model = OpenRouterModelProvider(
                 api_key=settings.openrouter_api_key,
                 embed_model=(
-                    args.openrouter_embed_model
-                    or settings.openrouter_embed_model
+                    args.openrouter_embed_model or settings.openrouter_embed_model
                 ),
                 rerank_model=(
-                    args.openrouter_rerank_model
-                    or settings.openrouter_rerank_model
+                    args.openrouter_rerank_model or settings.openrouter_rerank_model
                 ),
             )
     else:
@@ -364,8 +360,12 @@ async def run_all_modes(
             queries.append((query.query_id, text_attr))
 
     async with engine.connect() as connection:
-        schema = (await connection.execute(text("SELECT current_schema()"))).scalar_one()
-    index = PostgresIndex(engine, schema)
+        schema = (
+            await connection.execute(text("SELECT current_schema()"))
+        ).scalar_one()
+    index = await PostgresIndex.open(engine, schema)
+    if embedding_model.embed_model != index.config.require_embedding().model:
+        raise ValueError("Evaluation model must match the index embedding model")
     bm25 = BM25Retriever(index, BM25RetrieverConfig(k1=k1, b=b, top_k=top_k))
     vector = VectorRetriever(
         index,
@@ -527,16 +527,10 @@ def print_comparison(
     print()
     print(f"dataset:        {args.dataset}")
     print(f"BM25 params:    k1={args.k1} b={args.b}")
-    print(
-        f"vector model:   {embedding_model.embed_model} "
-        "(qwen3 Instruct/Query wrapper)"
-    )
+    print(f"vector model:   {embedding_model.embed_model}")
     print(f"rerank model:   {rerank_model.rerank_model}")
     print(f"pool top_k:     {args.top_k}   RRF k: {args.rrf_k}")
-    print(
-        "scored queries: "
-        + "  ".join(f"{labels[m]}={results[m][1]}" for m in order)
-    )
+    print("scored queries: " + "  ".join(f"{labels[m]}={results[m][1]}" for m in order))
     print("=" * 58)
 
     header = f"{'metric':>14} | " + " | ".join(f"{labels[m]:>8}" for m in order)
@@ -561,10 +555,7 @@ def print_comparison(
         )
     reranker_ms = [value * 1000 for value in latencies["reranker_stage"]]
     if reranker_ms:
-        print(
-            f"{'CE stage only':>14}: "
-            f"mean={statistics.fmean(reranker_ms):.1f}ms"
-        )
+        print(f"{'CE stage only':>14}: mean={statistics.fmean(reranker_ms):.1f}ms")
 
 
 async def async_main(args: argparse.Namespace) -> None:
@@ -602,7 +593,9 @@ async def async_main(args: argparse.Namespace) -> None:
             )
 
         id_to_url = await load_id_to_url(engine)
-        LOG.info("loaded Document.id->benchmark ID map for %d documents", len(id_to_url))
+        LOG.info(
+            "loaded Document.id->benchmark ID map for %d documents", len(id_to_url)
+        )
 
         LOG.info("running BM25 + vector + RRF + reranker over %s", args.dataset)
         settings = get_settings()
@@ -644,9 +637,7 @@ async def async_main(args: argparse.Namespace) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description=(
-            "Compare BM25 / vector / RRF / RRF+reranker on a BEIR dataset."
-        ),
+        description=("Compare BM25 / vector / RRF / RRF+reranker on a BEIR dataset."),
     )
     parser.add_argument(
         "--dataset",
@@ -717,10 +708,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--openrouter-embed-model",
         default=None,
-        help=(
-            "OpenRouter embedding model override "
-            "(default: OPENROUTER_EMBED_MODEL)"
-        ),
+        help=("OpenRouter embedding model override (default: OPENROUTER_EMBED_MODEL)"),
     )
     parser.add_argument(
         "--openrouter-rerank-model",

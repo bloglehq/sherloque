@@ -44,6 +44,7 @@ class OpenRouterModelProvider(BaseModelProvider):
         self,
         *,
         documents: list[str],
+        model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
         encoding_format: str = "float",
@@ -61,7 +62,7 @@ class OpenRouterModelProvider(BaseModelProvider):
         payload: dict[str, Any] = dict(kwargs)
         payload.update(
             {
-                "model": self.embed_model,
+                "model": model or self.embed_model,
                 "input": documents,
                 "encoding_format": encoding_format,
             }
