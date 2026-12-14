@@ -109,6 +109,20 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # The engine's search_path does not contain this index's schema.
         self.assertEqual(await self.index.retrieve_bm25(["word"], 1.5, 0.75, 10), [])
 
+    async def test_document_id_is_required_and_unique(self) -> None:
+        await self.create_index()
+        document = Document(text="Untitled")
+        insert = self.index._document.insert().values(full_text=document.text, len=1)
+        async with self.engine.begin() as connection:
+            await connection.execute(insert.values(id=document.id))
+
+        with self.assertRaises(IntegrityError):
+            async with self.engine.begin() as connection:
+                await connection.execute(insert)
+        with self.assertRaises(IntegrityError):
+            async with self.engine.begin() as connection:
+                await connection.execute(insert.values(id=document.id, full_text="Different"))
+
     async def test_retrieval_is_isolated_from_the_connection_search_path(self) -> None:
         # Quotes and a bind-like colon must remain literal identifier characters.
         schema = f':literal "{uuid4().hex}'
@@ -122,7 +136,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 doc_id = (
                     await connection.execute(
                         index._document.insert().values(
-                            full_text="word", title=title, len=1, embedding=query_vector
+                            id=f"doc/{title}", full_text="word", title=title, len=1, embedding=query_vector
                         ).returning(index._document.c._id)
                     )
                 ).scalar_one()
@@ -157,7 +171,8 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(dense[0], Document)
             self.assertEqual(lexical[0].text, "word")
             self.assertEqual(dense[0].text, "word")
-            self.assertEqual(lexical[0].id, dense[0].id)
+            self.assertEqual(lexical[0].id, f"doc/{title}")
+            self.assertEqual(dense[0].id, f"doc/{title}")
             repeated_lexical = await index.retrieve_bm25(["word"], 1.5, 0.75, 10)
             repeated_dense = await index.retrieve_vector(query_vector, 10)
             self.assertEqual(repeated_lexical[0].id, lexical[0].id)
@@ -193,7 +208,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 doc_id = (
                     await connection.execute(
                         self.index._document.insert().values(
-                            full_text="word", title=title, len=1,
+                            id=f"doc/{title}", full_text="word", title=title, len=1,
                             embedding=query_vector, metadata=metadata,
                         ).returning(self.index._document.c._id)
                     )
@@ -261,7 +276,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 index._document.insert(),
                 [
                     {
-                        "full_text": f"doc {i}", "title": f"doc {i}", "len": 2,
+                        "id": f"doc/{i}", "full_text": f"doc {i}", "title": f"doc {i}", "len": 2,
                         "embedding": unit_vector(),
                         "metadata": {"lang": "de" if i in german else "en"},
                     }
@@ -306,7 +321,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as connection:
             await connection.execute(
                 self.index._document.insert().values(
-                    full_text="Existing document", title="Existing", len=2
+                    id="existing", full_text="Existing document", title="Existing", len=2
                 )
             )
             await connection.run_sync(
@@ -339,7 +354,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             doc_id = (
                 await connection.execute(
                     self.index._document.insert().values(
-                        full_text="Word", title="Title", len=1
+                        id="word", full_text="Word", title="Title", len=1
                     ).returning(self.index._document.c._id)
                 )
             ).scalar_one()
@@ -382,7 +397,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.engine.begin() as connection:
             await connection.execute(
-                self.index._document.insert().values(full_text="Only here", title="One", len=2)
+                self.index._document.insert().values(id="one", full_text="Only here", title="One", len=2)
             )
             self.assertEqual((await connection.execute(other._document.select())).all(), [])
 
@@ -485,7 +500,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         index = await PostgresIndex.open(self.engine, schema)
         self.assertFalse(index.config.embeddings_enabled)
         async with self.engine.begin() as conn:
-            await conn.execute(index._document.insert().values(title="a", full_text="a", len=1))
+            await conn.execute(index._document.insert().values(id="doc-a", title="a", full_text="a", len=1))
             indexes = await conn.run_sync(
                 lambda c: inspect(c).get_indexes("document", schema=schema)
             )
@@ -498,7 +513,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         index = await PostgresIndex.create(self.engine, self.schemas[0], config)
         async with self.engine.begin() as conn:
             await conn.execute(index._document.insert().values(
-                title="a", full_text="a", len=1, embedding=[1, 0]
+                id="doc-a", title="a", full_text="a", len=1, embedding=[1, 0]
             ))
         engine = create_async_engine(get_settings().engine_async_str)
         self.addAsyncCleanup(engine.dispose)

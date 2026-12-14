@@ -115,11 +115,11 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
                 await connection.execute(
                     text(
                         """
-                        INSERT INTO document (title, full_text, len, embedding)
-                        VALUES (:title, :title, 1, :embedding)
+                        INSERT INTO document (id, title, full_text, len, embedding)
+                        VALUES (:id, :title, :title, 1, :embedding)
                         """
                     ),
-                    {"title": title, "embedding": embedding},
+                    {"id": f"doc/{title}", "title": title, "embedding": embedding},
                 )
 
     async def test_orders_documents_by_cosine_similarity(self) -> None:
@@ -154,8 +154,8 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
             await connection.execute(
                 text(
                     """
-                    INSERT INTO document (url, full_text, len, embedding)
-                    VALUES ('example://untitled', 'Untitled', 1, :embedding)
+                    INSERT INTO document (id, full_text, len, embedding)
+                    VALUES ('untitled', 'Untitled', 1, :embedding)
                     """
                 ),
                 {"embedding": self.query_vector},
@@ -173,7 +173,7 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
         async with self.engine.begin() as connection:
             await connection.execute(
                 text(
-                    "INSERT INTO document (title, full_text, len) VALUES ('Title', 'Not embedded', 2)"
+                    "INSERT INTO document (id, title, full_text, len) VALUES ('unembedded', 'Title', 'Not embedded', 2)"
                 )
             )
         model = MagicMock()

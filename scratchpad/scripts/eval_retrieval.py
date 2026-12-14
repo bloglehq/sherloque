@@ -20,10 +20,8 @@ fine -- what matters is whether the *fused* nDCG@10 exceeds both singles.
 Design decisions (called out because they bit us before):
 
 * Document.id -> benchmark ID mapping.
-  The production retrievers return hashed Document IDs, but ranx needs the
-  original BEIR document IDs stored in `document.url`. We build a one-time
-  mapping using the same identity function as PostgresIndex, then translate
-  results from all four retrieval modes before scoring them.
+  Map stored document IDs to the original BEIR IDs in document.url once
+  and translate results from all four retrieval modes before scoring them.
 
 * qwen3-embedding is ASYMMETRIC via INSTRUCTIONS, not prefixes. Documents were
   embedded raw (no prefix); queries must be wrapped as
@@ -321,12 +319,8 @@ async def count_null_embeddings(engine: AsyncEngine) -> int:
 async def load_id_to_url(engine: AsyncEngine) -> dict[str, str]:
     """Map public Document IDs to the original BEIR IDs stored in document.url."""
     async with engine.connect() as conn:
-        cur = await conn.execute(text("SELECT _id, full_text, url FROM document"))
-        return {
-            PostgresIndex._doc_hash(row._id, row.full_text): row.url
-            for row in cur
-            if row.url is not None
-        }
+        rows = await conn.execute(text("SELECT id, url FROM document WHERE url IS NOT NULL"))
+        return dict(rows.tuples().all())
 
 
 # --------------------------------------------------------------------------- #
