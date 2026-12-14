@@ -39,12 +39,12 @@ class BM25RetrieverTests(DatabaseTestCase):
                 result = await connection.execute(
                     text(
                         """
-                        INSERT INTO document (title, full_text, len)
-                        VALUES (:title, :full_text, :len)
+                        INSERT INTO document (id, title, full_text, len)
+                        VALUES (:id, :title, :full_text, :len)
                         RETURNING _id
                         """
                     ),
-                    {"title": title, "full_text": full_text, "len": length},
+                    {"id": f"doc/{title}", "title": title, "full_text": full_text, "len": length},
                 )
                 document_ids[title] = result.scalar_one()
 
@@ -106,8 +106,8 @@ class BM25RetrieverTests(DatabaseTestCase):
                 await connection.execute(
                     text(
                         """
-                        INSERT INTO document (url, full_text, len)
-                        VALUES ('example://untitled', 'Untitled astronomy note', 3)
+                        INSERT INTO document (id, full_text, len)
+                        VALUES ('untitled', 'Untitled astronomy note', 3)
                         RETURNING _id
                         """
                     )

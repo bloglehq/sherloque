@@ -73,13 +73,13 @@ class SearchPipelineTests(DatabaseTestCase):
                 result = await connection.execute(
                     text(
                         """
-                        INSERT INTO document (title, full_text, len, embedding)
-                        VALUES (:title, :full_text, :len, :embedding)
+                        INSERT INTO document (id, title, full_text, len, embedding)
+                        VALUES (:id, :title, :full_text, :len, :embedding)
                         RETURNING _id
                         """
                     ),
                     {
-                        "title": title,
+                        "id": f"doc/{title}", "title": title,
                         "full_text": full_text,
                         "len": length,
                         "embedding": embedding,

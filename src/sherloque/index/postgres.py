@@ -1,6 +1,3 @@
-import hashlib
-import json
-
 from pgvector.sqlalchemy import Vector
 from pydantic import BaseModel, Field
 from sqlalchemy import (
@@ -115,6 +112,7 @@ class PostgresIndex:
             "document",
             self._metadata,
             Column("_id", BigInteger, primary_key=True),
+            Column("id", Text, nullable=False, unique=True),
             Column("full_text", Text, nullable=False),
             Column("url", Text),
             Column("title", Text),
@@ -122,7 +120,6 @@ class PostgresIndex:
             Column("embedding", _SchemaVector(dim, vector_schema)),
             Column("metadata", JSONB),
             CheckConstraint("len >= 0"),
-            CheckConstraint("url IS NOT NULL OR title IS NOT NULL"),
         )
         self._token = Table(
             "token",
@@ -298,15 +295,6 @@ class PostgresIndex:
                 raise ValueError(f"Incomplete Sherloque index in schema {schema!r}")
             return index
 
-    @staticmethod
-    def _doc_hash(db_id, doc_full_text: str):
-        payload = json.dumps(
-            [db_id, doc_full_text],
-            ensure_ascii=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        return hashlib.sha256(payload).hexdigest()
-
     def _bm25_statement(
         self,
         tokens: list[str],
@@ -345,7 +333,7 @@ class PostgresIndex:
             select(
                 d.c.title.label("doc_title"),
                 d.c.full_text.label("doc_full_text"),
-                d.c._id.label("doc_id"),
+                d.c.id.label("doc_id"),
                 d.c.metadata.label("doc_metadata"),
                 score,
             )
@@ -374,7 +362,7 @@ class PostgresIndex:
             cur = await conn.execute(self._bm25_statement(tokens, k1, b, top_k, where))
             rows = [
                 Document(
-                    id=self._doc_hash(row.doc_id, row.doc_full_text),
+                    id=row.doc_id,
                     title=row.doc_title,
                     text=row.doc_full_text,
                     metadata=row.doc_metadata,
@@ -415,7 +403,7 @@ class PostgresIndex:
 
             nearest = (
                 select(
-                    self._document.c._id.label("doc_id"),
+                    self._document.c.id.label("doc_id"),
                     self._document.c.title.label("doc_title"),
                     self._document.c.full_text.label("doc_full_text"),
                     self._document.c.metadata.label("doc_metadata"),
@@ -439,7 +427,7 @@ class PostgresIndex:
             rows = await conn.execute(stmt, {"query_embedding": query_embedding})
             return [
                 Document(
-                    id=self._doc_hash(row.doc_id, row.doc_full_text),
+                    id=row.doc_id,
                     title=row.doc_title,
                     text=row.doc_full_text,
                     metadata=row.doc_metadata,

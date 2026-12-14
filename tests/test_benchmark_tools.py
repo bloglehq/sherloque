@@ -174,11 +174,11 @@ class EvaluationDocumentMappingTests(DatabaseTestCase):
                 doc_id = (
                     await connection.execute(
                         text("""
-                            INSERT INTO document (title, full_text, url, len, embedding)
-                            VALUES (:title, :body, :url, 3, :embedding)
+                            INSERT INTO document (id, title, full_text, url, len, embedding)
+                            VALUES (:id, :title, :body, :url, 3, :embedding)
                             RETURNING _id
                         """),
-                        {"title": title, "body": body, "url": url, "embedding": embedding},
+                        {"id": f"doc/{title}", "title": title, "body": body, "url": url, "embedding": embedding},
                     )
                 ).scalar_one()
                 await connection.execute(
