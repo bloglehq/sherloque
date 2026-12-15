@@ -300,8 +300,8 @@ class PostgresIndex:
             return index
 
     @staticmethod
-    async def refresh_idf_and_norms(conn: AsyncConnection) -> None:
-        """Refresh the index on the writer's search path in its current transaction."""
+    async def refresh(conn: AsyncConnection) -> None:
+        """Recompute token IDFs and document norms using the writer's transaction and search path."""
         await conn.execute(
             text("""
                 WITH stats AS (

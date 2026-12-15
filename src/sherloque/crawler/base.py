@@ -117,7 +117,7 @@ class CrawlerBase:
                 {"token_id": token_id},
             )
 
-        await PostgresIndex.refresh_idf_and_norms(conn)
+        await PostgresIndex.refresh(conn)
         LOG.info(f"Finished indexing URL: {url}")
         return doc_id
 
