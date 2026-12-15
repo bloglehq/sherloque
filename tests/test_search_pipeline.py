@@ -1,6 +1,7 @@
 from sqlalchemy import text
 
-from sherloque.query_engine import QueryEngine
+from sherloque import Sherloque
+from sherloque.fuse import ReciprocalRankFusion
 from sherloque.rank import CrossEncoderReRanker
 from sherloque.retrieve import (
     BM25Retriever,
@@ -118,7 +119,8 @@ class SearchPipelineTests(DatabaseTestCase):
         expected_document = next(
             doc for doc in lexical_candidates if doc.title == "Semantic answer"
         )
-        engine = QueryEngine(
+        search = Sherloque(
+            index=self.index,
             retrievers=[
                 bm25,
                 VectorRetriever(
@@ -127,10 +129,11 @@ class SearchPipelineTests(DatabaseTestCase):
                     model,
                 ),
             ],
-            rankers=[CrossEncoderReRanker(self.engine, model)],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[CrossEncoderReRanker(self.engine, model)],
         )
 
-        results = await engine.search(query="python")
+        results = await search.search(query="python", limit=3)
 
         self.assertEqual(
             model.embedding_inputs,

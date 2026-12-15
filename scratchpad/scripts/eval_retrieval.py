@@ -3,7 +3,7 @@
 Modes evaluated:
   1. BM25-only      -> sherloque.retrieve.BM25Retriever (lexical, SQL BM25)
   2. Vector-only    -> sherloque.retrieve.VectorRetriever (dense, pgvector cosine)
-  3. RRF fusion     -> reciprocal_rank_fusion([bm25, vector]) (hybrid)
+  3. RRF fusion     -> ReciprocalRankFusion over BM25 and vector rankings
   4. RRF + reranker -> CrossEncoderReRanker over the fused top-k candidates
 
 Each query is run through the REAL production retrievers (not a self-contained
@@ -78,6 +78,7 @@ load_dotenv(SRC_DIR / ".env")
 
 from sherloque.config import get_async_engine, get_settings  # noqa: E402
 from sherloque.crawler.base import CrawlerBase  # noqa: E402
+from sherloque.fuse import Ranking, ReciprocalRankFusion  # noqa: E402
 from sherloque.index import PostgresIndex  # noqa: E402
 from sherloque.model_providers import (  # noqa: E402
     BaseModelProvider,
@@ -90,7 +91,6 @@ from sherloque.retrieve import (  # noqa: E402
     BM25RetrieverConfig,
     VectorRetriever,
     VectorRetrieverConfig,
-    reciprocal_rank_fusion,
 )
 
 LOG = logging.getLogger("eval_retrieval")
@@ -366,6 +366,7 @@ async def run_all_modes(
         VectorRetrieverConfig(top_k=top_k),
         embedding_model,
     )
+    fusion = ReciprocalRankFusion(k=rrf_k)
     reranker = CrossEncoderReRanker(engine, rerank_model)
 
     runs: dict[str, dict[str, dict[str, float]]] = {
@@ -425,10 +426,7 @@ async def run_all_modes(
             # RRF only uses rank order, so feed the raw retriever lists (both
             # best-first by score desc) straight in.
             started = time.perf_counter()
-            fused = reciprocal_rank_fusion(
-                [bm25_results, vector_results],
-                k=rrf_k,
-            )
+            fused = fusion.fuse([Ranking(bm25_results), Ranking(vector_results)])
             fusion_elapsed = time.perf_counter() - started
 
             # The configured top_k is the candidate-pool depth for the
