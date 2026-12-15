@@ -372,6 +372,119 @@ class PostgresIndex:
             ]
         return rows
 
+    def _tfidf_statement(
+        self,
+        tokens: list[str],
+        top_k: int,
+        where: MetadataFilterTreeNode | None,
+    ) -> Select:
+        d, t, tds = self._document, self._token, self._term_doc_stats
+        # Both vectors use BM25's IDF over the entire corpus, even with a filter.
+        stats = (
+            select(cast(func.count(), Float).label("total_docs"))
+            .select_from(d)
+            .cte("stats")
+        )
+        idf = func.ln(
+            (stats.c.total_docs - t.c.doc_freq + 0.5) / (t.c.doc_freq + 0.5) + 1
+        )
+        terms = (
+            select(t.c._id.label("token_id"), t.c.token, idf.label("idf"))
+            .select_from(t.join(stats, true()))
+            .subquery("terms")
+        )
+
+        query = func.unnest(
+            bindparam("tokens", tokens, type_=ARRAY(Text))
+        ).table_valued("token").render_derived(name="query")
+        q_counts = (
+            select(query.c.token, cast(func.count(), Float).label("tf"))
+            .group_by(query.c.token)
+            .cte("q_counts")
+        )
+        weights = (
+            select(
+                terms.c.token_id,
+                terms.c.idf,
+                (q_counts.c.tf * terms.c.idf).label("weight"),
+            )
+            .select_from(q_counts.join(terms, terms.c.token == q_counts.c.token))
+            .cte("q_weights")
+        )
+        query_norm = select(
+            func.sqrt(func.sum(func.power(weights.c.weight, 2))).label("norm")
+        ).cte("query_norm")
+
+        matches = (
+            select(
+                tds.c.doc_id,
+                func.sum(tds.c.tf * weights.c.idf * weights.c.weight).label("dot_product"),
+            )
+            .select_from(tds.join(weights, tds.c.token_id == weights.c.token_id))
+            .where(tds.c.tf > 0)
+            .group_by(tds.c.doc_id)
+        )
+        if where is not None:
+            matches = matches.join(d, d.c._id == tds.c.doc_id).where(
+                compile_metadata_filter(where, d.c.metadata)
+            )
+        matches = matches.cte("dot_products")
+
+        # Include every term in a matching document, even terms absent from the query.
+        doc_norms = (
+            select(
+                tds.c.doc_id,
+                func.sqrt(func.sum(func.power(tds.c.tf * terms.c.idf, 2))).label("norm"),
+            )
+            .select_from(
+                tds.join(matches, matches.c.doc_id == tds.c.doc_id)
+                .join(terms, terms.c.token_id == tds.c.token_id)
+            )
+            .where(tds.c.tf > 0)
+            .group_by(tds.c.doc_id)
+            .cte("doc_norms")
+        )
+        score = cast(
+            matches.c.dot_product / func.nullif(doc_norms.c.norm * query_norm.c.norm, 0),
+            Float,
+        ).label("score")
+        return (
+            select(
+                d.c.title.label("doc_title"),
+                d.c.full_text.label("doc_full_text"),
+                d.c.id.label("doc_id"),
+                d.c.metadata.label("doc_metadata"),
+                score,
+            )
+            .select_from(
+                matches.join(d, d.c._id == matches.c.doc_id)
+                .join(doc_norms, doc_norms.c.doc_id == matches.c.doc_id)
+                .join(query_norm, true())
+            )
+            .order_by(score.desc())
+            .limit(top_k)
+        )
+
+    async def retrieve_tfidf(
+        self,
+        tokens: list[str],
+        top_k: int,
+        where: MetadataFilterTreeNode | None = None,
+    ) -> list[Document]:
+        async with self.engine.connect() as conn:
+            cur = await conn.execute(self._tfidf_statement(tokens, top_k, where))
+            rows = [
+                Document(
+                    id=row.doc_id,
+                    title=row.doc_title,
+                    text=row.doc_full_text,
+                    metadata=row.doc_metadata,
+                    score=row.score,
+                )
+                for row in cur
+            ]
+        return rows
+
     async def retrieve_vector(
         self,
         query_embedding: list[float],
