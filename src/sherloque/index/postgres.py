@@ -16,9 +16,11 @@ from sqlalchemy import (
     UniqueConstraint,
     bindparam,
     cast,
+    column,
     func,
     inspect,
     select,
+    table,
     text,
     true,
 )
@@ -301,34 +303,38 @@ class PostgresIndex:
 
     @staticmethod
     async def refresh(conn: AsyncConnection) -> None:
-        """Recompute token IDFs and document norms using the writer's transaction and search path."""
-        await conn.execute(
-            text("""
-                WITH stats AS (
-                    SELECT COUNT(*)::float AS total_docs FROM document
-                )
-                UPDATE token t
-                SET idf = LN(
-                    (stats.total_docs - t.doc_freq + 0.5) / (t.doc_freq + 0.5) + 1
-                )
-                FROM stats
-            """)
+        """Recompute token IDFs and document norms in the writer's transaction."""
+        # Use the same unqualified tables as the crawler on this connection's search path.
+        d = table("document", column("_id"), column("tfidf_norm", Float))
+        t = table(
+            "token", column("_id"), column("doc_freq", BigInteger), column("idf", Float)
+        )
+        tds = table(
+            "term_doc_stats", column("doc_id"), column("token_id"), column("tf", BigInteger)
+        )
+
+        total_docs = select(func.count()).select_from(d).scalar_subquery()
+        idf = func.ln(
+            (total_docs - t.c.doc_freq + 0.5) / (t.c.doc_freq + 0.5) + 1
+        )
+        await conn.execute(t.update().values(idf=idf))
+
+        weight = tds.c.tf * t.c.idf
+        norm = func.sqrt(func.sum(func.power(weight, 2)))
+        norms = (
+            select(
+                d.c._id.label("doc_id"),
+                func.coalesce(norm, 0.0).label("norm"),
+            )
+            .select_from(
+                d.outerjoin(tds, (tds.c.doc_id == d.c._id) & (tds.c.tf > 0))
+                .outerjoin(t, (t.c._id == tds.c.token_id) & (t.c.doc_freq > 0))
+            )
+            .group_by(d.c._id)
+            .cte("norms")
         )
         await conn.execute(
-            text("""
-                WITH norms AS (
-                    SELECT d._id AS doc_id,
-                           COALESCE(SQRT(SUM(POWER(tds.tf * t.idf, 2))), 0) AS norm
-                    FROM document d
-                    LEFT JOIN term_doc_stats tds ON tds.doc_id = d._id AND tds.tf > 0
-                    LEFT JOIN token t ON t._id = tds.token_id AND t.doc_freq > 0
-                    GROUP BY d._id
-                )
-                UPDATE document d
-                SET tfidf_norm = norms.norm
-                FROM norms
-                WHERE d._id = norms.doc_id
-            """)
+            d.update().where(d.c._id == norms.c.doc_id).values(tfidf_norm=norms.c.norm)
         )
 
     def _bm25_statement(
