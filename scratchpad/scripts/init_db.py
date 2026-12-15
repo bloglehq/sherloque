@@ -146,6 +146,7 @@ async def create_index_tables(engine: AsyncEngine):
                  CREATE TABLE IF NOT EXISTS document
                  (
                      _id       BIGSERIAL PRIMARY KEY,
+                     id        TEXT NOT NULL UNIQUE,
                      full_text TEXT    NOT NULL,
                      url       TEXT,
                      title     TEXT,

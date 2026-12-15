@@ -8,8 +8,8 @@ from sherloque.retrieve import (
     VectorRetriever,
     VectorRetrieverConfig,
 )
-from sherloque.retrieve.vector import EMBED_DIM, QWEN3_QUERY_TASK
-from tests.database import DatabaseTestCase
+from sherloque.retrieve.vector import QWEN3_QUERY_TASK
+from tests.database import EMBED_DIM, DatabaseTestCase
 
 
 class DeterministicSearchModel:
@@ -73,13 +73,13 @@ class SearchPipelineTests(DatabaseTestCase):
                 result = await connection.execute(
                     text(
                         """
-                        INSERT INTO document (title, full_text, len, embedding)
-                        VALUES (:title, :full_text, :len, :embedding)
+                        INSERT INTO document (id, title, full_text, len, embedding)
+                        VALUES (:id, :title, :full_text, :len, :embedding)
                         RETURNING _id
                         """
                     ),
                     {
-                        "title": title,
+                        "id": f"doc/{title}", "title": title,
                         "full_text": full_text,
                         "len": length,
                         "embedding": embedding,
@@ -115,7 +115,9 @@ class SearchPipelineTests(DatabaseTestCase):
         model = DeterministicSearchModel(query_embedding)
         bm25 = BM25Retriever(self.index, BM25RetrieverConfig(top_k=3))
         lexical_candidates = await bm25.retrieve(query="python")
-        expected_document = next(doc for doc in lexical_candidates if doc.title == "Semantic answer")
+        expected_document = next(
+            doc for doc in lexical_candidates if doc.title == "Semantic answer"
+        )
         engine = QueryEngine(
             retrievers=[
                 bm25,

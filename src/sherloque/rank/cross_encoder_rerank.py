@@ -18,17 +18,10 @@ class CrossEncoderReRanker:
             query=query,
             documents=doc_texts,
         )
-        reranked_candidates = []
-        for i, score in rerank_results[:top_k]:
-            reranked_candidates.append(
-                Document(
-                    id=candidates[i].id,
-                    title=candidates[i].title,
-                    text=candidates[i].text,
-                    score=score,
-                )
-            )
-        return reranked_candidates
+        return [
+            candidates[i].model_copy(update={"score": score})
+            for i, score in rerank_results[:top_k]
+        ]
 
 
 __all__ = [

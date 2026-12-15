@@ -2,6 +2,7 @@ import logging
 from abc import abstractmethod
 from collections import Counter
 from typing import Optional
+from uuid import uuid4
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -76,11 +77,11 @@ class CrawlerBase:
         doc_len = len(processed_toks)
         cur = await conn.execute(
             sa.text("""
-                    INSERT INTO document (full_text, url, title, len)
-                    VALUES (:full_text, :url, :title, :len)
+                    INSERT INTO document (id, full_text, url, title, len)
+                    VALUES (:id, :full_text, :url, :title, :len)
                     RETURNING _id
                     """),
-            {"full_text": text, "url": url, "title": title, "len": doc_len},
+            {"id": uuid4().hex, "full_text": text, "url": url, "title": title, "len": doc_len},
         )
         row = cur.fetchone()
         if row is None:

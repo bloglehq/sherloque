@@ -12,7 +12,7 @@ from sqlalchemy.schema import DropSchema
 from sherloque.config import get_settings
 from sherloque.crawler.base import CrawlerBase
 from sherloque.document import Document
-from sherloque.index import PostgresIndex
+from sherloque.index import IndexConfig, PostgresIndex
 from sherloque.query_engine import QueryEngine
 from sherloque.retrieve import (
     BM25Retriever,
@@ -33,7 +33,7 @@ class TFIDFRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         results = await retriever.retrieve(query="BANANA recipes, banana!")
 
         index.retrieve_tfidf.assert_awaited_once_with(
-            tokens=["banana", "recipe", "banana"], top_k=4
+            tokens=["banana", "recipe", "banana"], top_k=4, where=None
         )
         self.assertEqual(results, [document])
 
@@ -45,7 +45,7 @@ class TFIDFRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await retriever.retrieve(query="banana", top_k=0), [])
 
         index.retrieve_tfidf.assert_awaited_once_with(
-            tokens=["banana"], top_k=0
+            tokens=["banana"], top_k=0, where=None
         )
 
 
@@ -81,7 +81,10 @@ class TFIDFRetrieverTests(DatabaseTestCase):
                 doc_id = (
                     await connection.execute(
                         self.index._document.insert()
-                        .values(title=title, full_text=body, len=sum(terms.values()), tfidf_norm=norm)
+                        .values(
+                            id=f"fixture/{len(self.doc_ids)}", title=title, full_text=body,
+                            len=sum(terms.values()), tfidf_norm=norm,
+                        )
                         .returning(self.index._document.c._id)
                     )
                 ).scalar_one()
@@ -120,9 +123,7 @@ class TFIDFRetrieverTests(DatabaseTestCase):
             banana_idf / math.hypot(2 * apple_idf, banana_idf),
         )
         self.assertEqual(results[0].text, "apple banana banana")
-        self.assertEqual(
-            results[0].id, self.index._doc_hash(self.doc_ids[1], results[0].text)
-        )
+        self.assertEqual(results[0].id, "fixture/1")
 
     async def test_query_frequency_changes_ranking_and_identical_vectors_score_one(self) -> None:
         apple_results = await self.retriever.retrieve(query="apple apple banana")
@@ -171,12 +172,12 @@ class TFIDFRetrieverTests(DatabaseTestCase):
             ).scalar_one()
             columns = self.index._document.c
             documents = (await connection.execute(select(
-                columns._id, columns.full_text, columns.len, columns.tfidf_norm
+                columns._id, columns.id, columns.full_text, columns.len, columns.tfidf_norm
             ))).all()
             for document in documents:
                 body = document.full_text + " common"
                 norm = math.hypot(document.tfidf_norm, common_idf)
-                expected_scores[self.index._doc_hash(document._id, body)] = common_idf / norm
+                expected_scores[document.id] = common_idf / norm
                 await connection.execute(
                     self.index._document.update().where(
                         self.index._document.c._id == document._id
@@ -222,8 +223,7 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
             database_url,
             connect_args={"server_settings": {"search_path": f"{self.schema},public"}},
         )
-        self.index = PostgresIndex(self.engine, self.schema)
-        await self.index.initialize()
+        self.index = await PostgresIndex.create(self.engine, self.schema, IndexConfig())
         self.crawler = CrawlerBase(self.engine)
 
     async def asyncTearDown(self) -> None:

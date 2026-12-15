@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
+from sherloque.metadata_filtering import MetadataFilterTreeNode
 from sherloque.utils import preprocess_text
 
 from .base import BaseRetriever
@@ -24,11 +25,12 @@ class TFIDFRetriever(BaseRetriever):
         *,
         query: str,
         top_k: int | None = None,
+        where: MetadataFilterTreeNode | None = None,
     ) -> list[Document]:
         top_k = self.config.top_k if top_k is None else top_k
 
         return await self.index.retrieve_tfidf(
-            tokens=preprocess_text(query), top_k=top_k
+            tokens=preprocess_text(query), top_k=top_k, where=where
         )
 
 

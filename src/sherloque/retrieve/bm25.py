@@ -4,6 +4,7 @@ from nltk import WordNetLemmatizer, word_tokenize
 
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
+from sherloque.metadata_filtering import MetadataFilterTreeNode
 
 from .base import BaseRetriever
 
@@ -35,14 +36,17 @@ class BM25Retriever(BaseRetriever):
         query: str,
         k1: float | None = None,
         b: float | None = None,
-        top_k: int | None = None
+        top_k: int | None = None,
+        where: MetadataFilterTreeNode | None = None,
     ) -> list[Document]:
         k1 = self.config.k1 if k1 is None else k1
         b = self.config.b if b is None else b
         top_k = self.config.top_k if top_k is None else top_k
 
         tokens = self._preprocess_query(query)
-        docs = await self.index.retrieve_bm25(tokens=tokens, k1=k1, b=b, top_k=top_k)
+        docs = await self.index.retrieve_bm25(
+            tokens=tokens, k1=k1, b=b, top_k=top_k, where=where
+        )
         return docs
 
 

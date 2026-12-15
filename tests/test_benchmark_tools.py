@@ -14,7 +14,7 @@ from sherloque.model_providers import (
     FireworksModelProvider,
     OpenRouterModelProvider,
 )
-from tests.database import DatabaseTestCase
+from tests.database import DatabaseTestCase, HYBRID
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -159,7 +159,6 @@ class EvaluationDocumentMappingTests(DatabaseTestCase):
         await super().asyncSetUp()
         self.query_embedding = [1.0] + [0.0] * 767
         async with self.engine.begin() as connection:
-            await connection.execute(text("ALTER TABLE document ADD COLUMN url TEXT"))
             token_id = (
                 await connection.execute(
                     text("""
@@ -175,11 +174,11 @@ class EvaluationDocumentMappingTests(DatabaseTestCase):
                 doc_id = (
                     await connection.execute(
                         text("""
-                            INSERT INTO document (title, full_text, url, len, embedding)
-                            VALUES (:title, :body, :url, 3, :embedding)
+                            INSERT INTO document (id, title, full_text, url, len, embedding)
+                            VALUES (:id, :title, :body, :url, 3, :embedding)
                             RETURNING _id
                         """),
-                        {"title": title, "body": body, "url": url, "embedding": embedding},
+                        {"id": f"doc/{title}", "title": title, "body": body, "url": url, "embedding": embedding},
                     )
                 ).scalar_one()
                 await connection.execute(
@@ -208,7 +207,7 @@ class EvaluationDocumentMappingTests(DatabaseTestCase):
             )
 
         provider = SimpleNamespace(
-            embed_model="fixture-embedding", rerank_model="fixture-reranker",
+            embed_model=HYBRID.embedding.model, rerank_model="fixture-reranker",
             embed=AsyncMock(return_value=[self.query_embedding]),
             rerank=AsyncMock(side_effect=rerank),
         )
