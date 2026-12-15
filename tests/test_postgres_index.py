@@ -155,14 +155,13 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 doc_id = (
                     await connection.execute(
                         index._document.insert().values(
-                            id=f"doc/{title}", full_text="word", title=title, len=1,
-                            embedding=query_vector, tfidf_norm=math.log(2),
+                            id=f"doc/{title}", full_text="word", title=title, len=1, embedding=query_vector
                         ).returning(index._document.c._id)
                     )
                 ).scalar_one()
                 token_id = (
                     await connection.execute(
-                        index._token.insert().values(token="word", doc_freq=1, idf=math.log(2))
+                        index._token.insert().values(token="word", doc_freq=1)
                         .returning(index._token.c._id)
                     )
                 ).scalar_one()
@@ -176,6 +175,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         id="unrelated", full_text="unrelated", title="Unrelated", len=1
                     )
                 )
+                await index.refresh(connection)
 
         async with self.engine.begin() as connection:
             quote = connection.dialect.identifier_preparer.quote_identifier
@@ -229,7 +229,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async with self.engine.begin() as connection:
             token_id = (
                 await connection.execute(
-                    self.index._token.insert().values(token="word", doc_freq=3, idf=math.log(4 / 3.5))
+                    self.index._token.insert().values(token="word", doc_freq=3)
                     .returning(self.index._token.c._id)
                 )
             ).scalar_one()
@@ -238,7 +238,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     await connection.execute(
                         self.index._document.insert().values(
                             id=f"doc/{title}", full_text="word", title=title, len=1,
-                            embedding=query_vector, metadata=metadata, tfidf_norm=math.log(4 / 3.5),
+                            embedding=query_vector, metadata=metadata,
                         ).returning(self.index._document.c._id)
                     )
                 ).scalar_one()
@@ -247,6 +247,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         doc_id=doc_id, token_id=token_id, tf=1
                     )
                 )
+            await self.index.refresh(connection)
 
         unfiltered = await self.index.retrieve_bm25(["word"], 1.5, 0.75, 10)
         cases = {

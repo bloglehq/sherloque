@@ -28,7 +28,7 @@ if str(SRC_DIR) not in sys.path:
 print(load_dotenv(Path(__file__).parent.parent.parent / "src" / "sherloque" / ".env"))
 
 from sherloque.config import get_async_engine  # noqa: E402
-from sherloque.index import PostgresIndex  # noqa: E402
+from sherloque.crawler.base import CrawlerBase  # noqa: E402
 
 SMOKE_DOCUMENTS = (
     {
@@ -119,6 +119,11 @@ NLTK_RESOURCES = (
 )
 
 
+class SeedIndexer(CrawlerBase):
+    async def crawl(self, pages: list[str], *args, **kwargs):
+        raise NotImplementedError("SeedIndexer does not support crawling.")
+
+
 def ensure_nltk_resources() -> None:
     for resource_path, package_name in NLTK_RESOURCES:
         try:
@@ -141,12 +146,10 @@ async def create_index_tables(engine: AsyncEngine):
                  CREATE TABLE IF NOT EXISTS document
                  (
                      _id       BIGSERIAL PRIMARY KEY,
-                     id        TEXT NOT NULL UNIQUE,
                      full_text TEXT    NOT NULL,
                      url       TEXT,
                      title     TEXT,
                      len       INTEGER NOT NULL CHECK (len >= 0),
-                     tfidf_norm DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (tfidf_norm >= 0),
                      embedding VECTOR(768),
                      CHECK (url IS NOT NULL OR title IS NOT NULL)
                  )
@@ -158,8 +161,7 @@ async def create_index_tables(engine: AsyncEngine):
                  (
                      _id      BIGSERIAL PRIMARY KEY,
                      token    TEXT   UNIQUE NOT NULL,
-                     doc_freq BIGINT NOT NULL DEFAULT 0 CHECK (doc_freq >= 0),
-                     idf DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (idf >= 0)
+                     doc_freq BIGINT NOT NULL DEFAULT 0 CHECK (doc_freq >= 0)
                  )
                  """),
         )
@@ -237,6 +239,7 @@ async def reset_index_tables(engine: AsyncEngine) -> None:
 
 async def seed_smoke_data(engine: AsyncEngine) -> tuple[int, int]:
     ensure_nltk_resources()
+    indexer = SeedIndexer(engine=engine)
     urls = [doc["url"] for doc in SMOKE_DOCUMENTS]
 
     async with engine.connect() as conn:
@@ -251,7 +254,7 @@ async def seed_smoke_data(engine: AsyncEngine) -> tuple[int, int]:
         existing_urls = {row[0] for row in cur}
 
         for doc in SMOKE_DOCUMENTS:
-            await PostgresIndex.insert_document(
+            await indexer.add_to_index(
                 conn=conn,
                 url=doc["url"],
                 title=doc["title"],

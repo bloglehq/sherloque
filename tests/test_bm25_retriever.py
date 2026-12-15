@@ -59,12 +59,12 @@ class BM25RetrieverTests(DatabaseTestCase):
                 result = await connection.execute(
                     text(
                         """
-                        INSERT INTO token (token, doc_freq, idf)
-                        VALUES (:token, 1, :idf)
+                        INSERT INTO token (token, doc_freq)
+                        VALUES (:token, 1)
                         RETURNING _id
                         """
                     ),
-                    {"token": token, "idf": math.log((len(documents) + 1) / 1.5)},
+                    {"token": token},
                 )
                 await connection.execute(
                     text(
@@ -79,6 +79,7 @@ class BM25RetrieverTests(DatabaseTestCase):
                         "tf": frequency,
                     },
                 )
+            await self.index.refresh(connection)
 
         self.retriever = BM25Retriever(self.index, BM25RetrieverConfig())
 
@@ -122,8 +123,8 @@ class BM25RetrieverTests(DatabaseTestCase):
                 await connection.execute(
                     text(
                         """
-                        INSERT INTO token (token, doc_freq, idf)
-                        VALUES ('astronomy', 1, LN(5.0 / 1.5))
+                        INSERT INTO token (token, doc_freq)
+                        VALUES ('astronomy', 1)
                         RETURNING _id
                         """
                     )
@@ -138,6 +139,7 @@ class BM25RetrieverTests(DatabaseTestCase):
                 ),
                 {"doc_id": document_id, "token_id": token_id},
             )
+            await self.index.refresh(connection)
 
         results = await self.retriever.retrieve(query="astronomy")
 

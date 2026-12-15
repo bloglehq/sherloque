@@ -1,10 +1,12 @@
 """Evaluate the lexical BM25 index against a standard IR benchmark.
 
-Loads a BEIR dataset via ir_datasets, ingests the corpus through
-PostgresIndex, runs each test query against a multi-term BM25 SQL query,
+Loads a BEIR dataset via ir_datasets, ingests the corpus through the existing
+CrawlerBase pipeline, runs each test query against a multi-term BM25 SQL query,
 and scores the resulting runs with ranx (nDCG@10, Recall@100, MAP, MRR@10, P@10).
 
-BEIR document IDs are stored in `document.url` for deduplication and evaluation.
+Doc identity in the database: BEIR doc ids are stored in `document.url` because
+url is the existing unique key in the schema. This keeps the eval loop schema-
+compatible with the production crawler path.
 
 Default dataset is BEIR/SciFact (~5K docs, 300 queries, binary qrels). A tuned
 BM25 should land around nDCG@10 ~ 0.66; use that as a sanity check.
@@ -31,7 +33,7 @@ if str(SRC_DIR) not in sys.path:
 load_dotenv(SRC_DIR / "sherloque" / ".env")
 
 from sherloque.config import get_async_engine  # noqa: E402
-from sherloque.index import PostgresIndex  # noqa: E402
+from sherloque.crawler.base import CrawlerBase  # noqa: E402
 from sherloque.utils import preprocess_text  # noqa: E402
 
 LOG = logging.getLogger("eval_bm25")
@@ -45,19 +47,21 @@ METRICS = ["ndcg@10", "recall@100", "map", "mrr@10", "precision@10"]
 BM25_SQL = text(
     """
     WITH q_tokens AS (
-        SELECT t._id AS token_id, t.idf
+        SELECT t._id AS token_id, t.doc_freq
         FROM token t
         WHERE t.token = ANY(:tokens)
     ),
     stats AS (
         SELECT
+            COUNT(*)::float AS total_docs,
             AVG(len)::float AS avgdl
         FROM document
     )
     SELECT
         d.url AS doc_id,
         SUM(
-            q.idf * (tds.tf * (:k1 + 1))
+            LN((stats.total_docs - q.doc_freq + 0.5) / (q.doc_freq + 0.5) + 1)
+            * (tds.tf * (:k1 + 1))
             / (
                 tds.tf
                 + :k1 * (1 - :b + :b * d.len / stats.avgdl)
@@ -72,6 +76,11 @@ BM25_SQL = text(
     LIMIT :top_k
     """
 )
+
+
+class BEIRIndexer(CrawlerBase):
+    async def crawl(self, pages, *args, **kwargs):
+        raise NotImplementedError("BEIRIndexer ingests pre-fetched corpora.")
 
 
 async def reset_index(engine: AsyncEngine) -> None:
@@ -98,6 +107,7 @@ async def ingest_corpus(
     limit: int | None,
 ) -> int:
     dataset = ir_datasets.load(dataset_name)
+    indexer = BEIRIndexer(engine=engine)
 
     total = 0
     started = time.perf_counter()
@@ -107,7 +117,7 @@ async def ingest_corpus(
         for doc in dataset.docs_iter():
             body = _doc_body(doc)
             title = getattr(doc, "title", None) or None
-            await PostgresIndex.insert_document(
+            await indexer.add_to_index(
                 conn=conn,
                 url=doc.doc_id,
                 title=title,
@@ -185,6 +195,8 @@ async def async_main(args: argparse.Namespace) -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    # Silence the per-URL chatter from CrawlerBase during bulk ingest.
+    logging.getLogger("sherloque.crawler.base").setLevel(logging.WARNING)
 
     engine = get_async_engine()
     try:

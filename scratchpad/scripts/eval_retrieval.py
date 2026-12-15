@@ -77,6 +77,7 @@ if str(SRC_DIR) not in sys.path:
 load_dotenv(SRC_DIR / ".env")
 
 from sherloque.config import get_async_engine, get_settings  # noqa: E402
+from sherloque.crawler.base import CrawlerBase  # noqa: E402
 from sherloque.index import PostgresIndex  # noqa: E402
 from sherloque.model_providers import (  # noqa: E402
     BaseModelProvider,
@@ -225,6 +226,13 @@ def create_models(args, settings) -> tuple[BaseModelProvider, BaseModelProvider]
     return embedding_model, rerank_model
 
 
+class BEIRIndexer(CrawlerBase):
+    """Ingests a pre-fetched BEIR corpus through the production index pipeline."""
+
+    async def crawl(self, pages, *args, **kwargs):
+        raise NotImplementedError("BEIRIndexer ingests pre-fetched corpora.")
+
+
 # --------------------------------------------------------------------------- #
 # Ingest / setup (mirrors eval_bm25.py so the two stay schema-compatible)
 # --------------------------------------------------------------------------- #
@@ -261,6 +269,7 @@ async def ingest_corpus(
     engine: AsyncEngine, dataset_name: str, limit: int | None
 ) -> int:
     dataset = ir_datasets.load(dataset_name)
+    indexer = BEIRIndexer(engine=engine)
 
     total = 0
     started = time.perf_counter()
@@ -268,7 +277,7 @@ async def ingest_corpus(
 
     async with engine.connect() as conn:
         for doc in dataset.docs_iter():
-            await PostgresIndex.insert_document(
+            await indexer.add_to_index(
                 conn=conn,
                 url=doc.doc_id,  # BEIR doc id -> document.url (our unique key)
                 title=getattr(doc, "title", None) or None,
@@ -548,6 +557,7 @@ async def async_main(args: argparse.Namespace) -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    logging.getLogger("sherloque.crawler.base").setLevel(logging.WARNING)
 
     engine = get_async_engine()
     try:

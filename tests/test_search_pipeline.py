@@ -91,8 +91,8 @@ class SearchPipelineTests(DatabaseTestCase):
                 await connection.execute(
                     text(
                         """
-                        INSERT INTO token (token, doc_freq, idf)
-                        VALUES ('python', 2, LN(4.0 / 2.5))
+                        INSERT INTO token (token, doc_freq)
+                        VALUES ('python', 2)
                         RETURNING _id
                         """
                     )
@@ -111,6 +111,7 @@ class SearchPipelineTests(DatabaseTestCase):
                         "token_id": python_token_id,
                     },
                 )
+            await self.index.refresh(connection)
 
         model = DeterministicSearchModel(query_embedding)
         bm25 = BM25Retriever(self.index, BM25RetrieverConfig(top_k=3))

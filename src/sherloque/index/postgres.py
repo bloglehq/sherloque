@@ -1,5 +1,3 @@
-from collections import Counter
-
 from pgvector.sqlalchemy import Vector
 from pydantic import BaseModel, Field
 from sqlalchemy import (
@@ -24,14 +22,13 @@ from sqlalchemy import (
     text,
     true,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert as pg_insert
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio.engine import AsyncConnection, AsyncEngine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.schema import CreateSchema
 
 from sherloque.document import Document
 from sherloque.metadata_filtering import MetadataFilterTreeNode
-from sherloque.utils import preprocess_text
 
 from .postgres_metadata_filter import compile_metadata_filter
 
@@ -89,77 +86,6 @@ def _compile_schema_vector(vector_type, compiler, **_kwargs):
     return f"{schema}.vector({vector_type.dim})"
 
 
-class _LexicalTables:
-    def __init__(self, metadata: MetaData):
-        self.document = Table(
-            "document",
-            metadata,
-            Column("_id", BigInteger, primary_key=True),
-            Column("id", Text, nullable=False, unique=True),
-            Column("full_text", Text, nullable=False),
-            Column("url", Text),
-            Column("title", Text),
-            Column("len", Integer, nullable=False),
-            Column("tfidf_norm", Float, nullable=False, server_default="0"),
-            CheckConstraint("len >= 0"),
-            CheckConstraint("tfidf_norm >= 0"),
-        )
-        self.token = Table(
-            "token",
-            metadata,
-            Column("_id", BigInteger, primary_key=True),
-            Column("token", Text, nullable=False, unique=True),
-            Column("doc_freq", BigInteger, nullable=False, server_default="0"),
-            Column("idf", Float, nullable=False, server_default="0"),
-            CheckConstraint("doc_freq >= 0"),
-            CheckConstraint("idf >= 0"),
-        )
-        self.token_position = Table(
-            "token_position",
-            metadata,
-            Column("_id", BigInteger, primary_key=True),
-            Column(
-                "doc_id",
-                BigInteger,
-                ForeignKey(self.document.c._id, ondelete="CASCADE"),
-                nullable=False,
-            ),
-            Column(
-                "token_id",
-                BigInteger,
-                ForeignKey(self.token.c._id, ondelete="CASCADE"),
-                nullable=False,
-            ),
-            Column("position", Integer, nullable=False),
-            CheckConstraint("position >= 0"),
-            UniqueConstraint("doc_id", "token_id", "position"),
-        )
-        self.term_doc_stats = Table(
-            "term_doc_stats",
-            metadata,
-            Column("_id", BigInteger, primary_key=True),
-            Column(
-                "token_id",
-                BigInteger,
-                ForeignKey(self.token.c._id, ondelete="CASCADE"),
-                nullable=False,
-            ),
-            Column(
-                "doc_id",
-                BigInteger,
-                ForeignKey(self.document.c._id, ondelete="CASCADE"),
-                nullable=False,
-            ),
-            Column("tf", BigInteger, nullable=False),
-            CheckConstraint("tf >= 0"),
-            UniqueConstraint("token_id", "doc_id"),
-        )
-
-
-# Writers use the connection's search path. Readers bind the same tables to an index schema.
-_writer = _LexicalTables(MetaData())
-
-
 class PostgresIndex:
     """A Postgres search index using an application-owned async engine.
 
@@ -182,13 +108,71 @@ class PostgresIndex:
         self._index_config = _config_table(self._metadata)
         self._vector_schema = vector_schema
         dim = config.embedding.dim if config.embedding else 768
-        tables = _LexicalTables(self._metadata)
-        self._document = tables.document
-        self._document.append_column(Column("embedding", _SchemaVector(dim, vector_schema)))
-        self._document.append_column(Column("metadata", JSONB))
-        self._token = tables.token
-        self._token_position = tables.token_position
-        self._term_doc_stats = tables.term_doc_stats
+        self._document = Table(
+            "document",
+            self._metadata,
+            Column("_id", BigInteger, primary_key=True),
+            Column("id", Text, nullable=False, unique=True),
+            Column("full_text", Text, nullable=False),
+            Column("url", Text),
+            Column("title", Text),
+            Column("len", Integer, nullable=False),
+            Column("tfidf_norm", Float, nullable=False, server_default="0"),
+            Column("embedding", _SchemaVector(dim, vector_schema)),
+            Column("metadata", JSONB),
+            CheckConstraint("len >= 0"),
+            CheckConstraint("tfidf_norm >= 0"),
+        )
+        self._token = Table(
+            "token",
+            self._metadata,
+            Column("_id", BigInteger, primary_key=True),
+            Column("token", Text, nullable=False, unique=True),
+            Column("doc_freq", BigInteger, nullable=False, server_default="0"),
+            Column("idf", Float, nullable=False, server_default="0"),
+            CheckConstraint("doc_freq >= 0"),
+            CheckConstraint("idf >= 0"),
+        )
+        self._token_position = Table(
+            "token_position",
+            self._metadata,
+            Column("_id", BigInteger, primary_key=True),
+            Column(
+                "doc_id",
+                BigInteger,
+                ForeignKey(self._document.c._id, ondelete="CASCADE"),
+                nullable=False,
+            ),
+            Column(
+                "token_id",
+                BigInteger,
+                ForeignKey(self._token.c._id, ondelete="CASCADE"),
+                nullable=False,
+            ),
+            Column("position", Integer, nullable=False),
+            CheckConstraint("position >= 0"),
+            UniqueConstraint("doc_id", "token_id", "position"),
+        )
+        self._term_doc_stats = Table(
+            "term_doc_stats",
+            self._metadata,
+            Column("_id", BigInteger, primary_key=True),
+            Column(
+                "token_id",
+                BigInteger,
+                ForeignKey(self._token.c._id, ondelete="CASCADE"),
+                nullable=False,
+            ),
+            Column(
+                "doc_id",
+                BigInteger,
+                ForeignKey(self._document.c._id, ondelete="CASCADE"),
+                nullable=False,
+            ),
+            Column("tf", BigInteger, nullable=False),
+            CheckConstraint("tf >= 0"),
+            UniqueConstraint("token_id", "doc_id"),
+        )
         self._link = Table(
             "link",
             self._metadata,
@@ -315,66 +299,9 @@ class PostgresIndex:
                 raise ValueError(f"Incomplete Sherloque index in schema {schema!r}")
             return index
 
-    @classmethod
-    async def insert_document(
-        cls, conn: AsyncConnection, url: str, text: str, title: str | None = None
-    ) -> int:
-        """Index a new URL or return its existing row ID. Use one writer per index."""
-        d = _writer.document
-        existing_id = await conn.scalar(select(d.c._id).where(d.c.url == url))
-        if existing_id is not None:
-            return existing_id
-
-        document = Document(text=text, title=title)
-        tokens = preprocess_text(text)
-        result = await conn.execute(
-            d.insert().values(
-                id=document.id,
-                full_text=document.text,
-                url=url,
-                title=document.title,
-                len=len(tokens),
-            )
-        )
-        doc_id = result.inserted_primary_key[0]
-        if tokens:
-            await cls._insert_terms(conn, doc_id, tokens)
-        await cls.refresh(conn)
-        return doc_id
-
-    @staticmethod
-    async def _insert_terms(conn: AsyncConnection, doc_id: int, tokens: list[str]) -> None:
-        t = _writer.token
-        # Each document contributes once per distinct term.
-        counts = Counter(tokens)
-        rows = await conn.execute(
-            pg_insert(t)
-            .on_conflict_do_update(
-                index_elements=[t.c.token], set_={"doc_freq": t.c.doc_freq + 1}
-            )
-            .returning(t.c.token, t.c._id),
-            [{"token": token, "doc_freq": 1} for token in counts],
-        )
-        token_ids = dict(rows.all())
-        await conn.execute(
-            _writer.token_position.insert(),
-            [
-                {"doc_id": doc_id, "token_id": token_ids[token], "position": position}
-                for position, token in enumerate(tokens)
-            ],
-        )
-        await conn.execute(
-            _writer.term_doc_stats.insert(),
-            [
-                {"doc_id": doc_id, "token_id": token_ids[token], "tf": tf}
-                for token, tf in counts.items()
-            ],
-        )
-
-    @staticmethod
-    async def refresh(conn: AsyncConnection) -> None:
+    async def refresh(self, conn: AsyncConnection) -> None:
         """Recompute derived index values in the caller's transaction."""
-        d, t, tds = _writer.document, _writer.token, _writer.term_doc_stats
+        d, t, tds = self._document, self._token, self._term_doc_stats
         total_docs = select(func.count()).select_from(d).scalar_subquery()
         idf = func.ln(
             (total_docs - t.c.doc_freq + 0.5) / (t.c.doc_freq + 0.5) + 1
