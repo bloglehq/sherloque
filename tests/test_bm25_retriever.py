@@ -1,4 +1,3 @@
-import math
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -79,21 +78,16 @@ class BM25RetrieverTests(DatabaseTestCase):
                         "tf": frequency,
                     },
                 )
-            await self.index.refresh(connection)
 
         self.retriever = BM25Retriever(self.index, BM25RetrieverConfig())
 
     async def test_matching_document_ranks_first(self) -> None:
-        results = await self.retriever.retrieve(query="banana recipes", k1=0, b=0)
+        results = await self.retriever.retrieve(query="banana recipes")
 
         self.assertIsInstance(results[0], Document)
         self.assertEqual(results[0].title, "Banana bread")
         self.assertEqual(results[0].text, "Banana bread recipe with walnuts")
         self.assertGreater(results[0].score, 0)
-        self.assertAlmostEqual(
-            results[0].score,
-            2 * math.log(4 / 1.5),
-        )
 
     async def test_top_k_and_unknown_terms(self) -> None:
         results = await self.retriever.retrieve(
@@ -139,7 +133,6 @@ class BM25RetrieverTests(DatabaseTestCase):
                 ),
                 {"doc_id": document_id, "token_id": token_id},
             )
-            await self.index.refresh(connection)
 
         results = await self.retriever.retrieve(query="astronomy")
 

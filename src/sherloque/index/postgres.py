@@ -23,7 +23,7 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.ext.asyncio.engine import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio.engine import AsyncEngine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.schema import CreateSchema
 
@@ -117,11 +117,9 @@ class PostgresIndex:
             Column("url", Text),
             Column("title", Text),
             Column("len", Integer, nullable=False),
-            Column("tfidf_norm", Float, nullable=False, server_default="0"),
             Column("embedding", _SchemaVector(dim, vector_schema)),
             Column("metadata", JSONB),
             CheckConstraint("len >= 0"),
-            CheckConstraint("tfidf_norm >= 0"),
         )
         self._token = Table(
             "token",
@@ -129,9 +127,7 @@ class PostgresIndex:
             Column("_id", BigInteger, primary_key=True),
             Column("token", Text, nullable=False, unique=True),
             Column("doc_freq", BigInteger, nullable=False, server_default="0"),
-            Column("idf", Float, nullable=False, server_default="0"),
             CheckConstraint("doc_freq >= 0"),
-            CheckConstraint("idf >= 0"),
         )
         self._token_position = Table(
             "token_position",
@@ -299,33 +295,6 @@ class PostgresIndex:
                 raise ValueError(f"Incomplete Sherloque index in schema {schema!r}")
             return index
 
-    async def refresh(self, conn: AsyncConnection) -> None:
-        """Recompute derived index values in the caller's transaction."""
-        d, t, tds = self._document, self._token, self._term_doc_stats
-        total_docs = select(func.count()).select_from(d).scalar_subquery()
-        idf = func.ln(
-            (total_docs - t.c.doc_freq + 0.5) / (t.c.doc_freq + 0.5) + 1
-        )
-        await conn.execute(t.update().values(idf=idf))
-
-        weight = tds.c.tf * t.c.idf
-        norm = func.sqrt(func.sum(func.power(weight, 2)))
-        norms = (
-            select(
-                d.c._id.label("doc_id"),
-                func.coalesce(norm, 0.0).label("norm"),
-            )
-            .select_from(
-                d.outerjoin(tds, (tds.c.doc_id == d.c._id) & (tds.c.tf > 0))
-                .outerjoin(t, (t.c._id == tds.c.token_id) & (t.c.doc_freq > 0))
-            )
-            .group_by(d.c._id)
-            .cte("norms")
-        )
-        await conn.execute(
-            d.update().where(d.c._id == norms.c.doc_id).values(tfidf_norm=norms.c.norm)
-        )
-
     def _bm25_statement(
         self,
         tokens: list[str],
@@ -339,20 +308,26 @@ class PostgresIndex:
         b_ = bindparam("b", b, type_=Float)
 
         q_tokens = (
-            select(t.c._id.label("token_id"), t.c.idf)
+            select(t.c._id.label("token_id"), t.c.doc_freq)
             .where(t.c.token.in_(tokens))
             .cte("q_tokens")
         )
         # Corpus statistics stay unfiltered: a metadata filter narrows which
         # documents are returned, not how rare a term is.
         stats = select(
+            cast(func.count(), Float).label("total_docs"),
             cast(func.avg(d.c.len), Float).label("avgdl"),
         ).cte("stats")
 
+        idf = func.ln(
+            (stats.c.total_docs - q_tokens.c.doc_freq + 0.5)
+            / (q_tokens.c.doc_freq + 0.5)
+            + 1
+        )
         tf = (tds.c.tf * (k1_ + 1)) / (
             tds.c.tf + k1_ * (1 - b_ + b_ * d.c.len / stats.c.avgdl)
         )
-        score = cast(func.sum(q_tokens.c.idf * tf), Float).label("score")
+        score = cast(func.sum(idf * tf), Float).label("score")
 
         statement = (
             select(
@@ -404,6 +379,21 @@ class PostgresIndex:
         where: MetadataFilterTreeNode | None,
     ) -> Select:
         d, t, tds = self._document, self._token, self._term_doc_stats
+        # Both vectors use BM25's IDF over the entire corpus, even with a filter.
+        stats = (
+            select(cast(func.count(), Float).label("total_docs"))
+            .select_from(d)
+            .cte("stats")
+        )
+        idf = func.ln(
+            (stats.c.total_docs - t.c.doc_freq + 0.5) / (t.c.doc_freq + 0.5) + 1
+        )
+        terms = (
+            select(t.c._id.label("token_id"), t.c.token, idf.label("idf"))
+            .select_from(t.join(stats, true()))
+            .subquery("terms")
+        )
+
         query = func.unnest(
             bindparam("tokens", tokens, type_=ARRAY(Text))
         ).table_valued("token").render_derived(name="query")
@@ -414,13 +404,17 @@ class PostgresIndex:
         )
         weights = (
             select(
-                t.c._id.label("token_id"),
-                t.c.idf,
-                (q_counts.c.tf * t.c.idf).label("weight"),
+                terms.c.token_id,
+                terms.c.idf,
+                (q_counts.c.tf * terms.c.idf).label("weight"),
             )
-            .select_from(q_counts.join(t, t.c.token == q_counts.c.token))
+            .select_from(q_counts.join(terms, terms.c.token == q_counts.c.token))
             .cte("q_weights")
         )
+        query_norm = select(
+            func.sqrt(func.sum(func.power(weights.c.weight, 2))).label("norm")
+        ).cte("query_norm")
+
         matches = (
             select(
                 tds.c.doc_id,
@@ -429,16 +423,32 @@ class PostgresIndex:
             .select_from(tds.join(weights, tds.c.token_id == weights.c.token_id))
             .where(tds.c.tf > 0)
             .group_by(tds.c.doc_id)
-            .cte("dot_products")
         )
-        query_norm = select(
-            func.sqrt(func.sum(func.power(weights.c.weight, 2))).label("norm")
-        ).cte("query_norm")
+        if where is not None:
+            matches = matches.join(d, d.c._id == tds.c.doc_id).where(
+                compile_metadata_filter(where, d.c.metadata)
+            )
+        matches = matches.cte("dot_products")
+
+        # Include every term in a matching document, even terms absent from the query.
+        doc_norms = (
+            select(
+                tds.c.doc_id,
+                func.sqrt(func.sum(func.power(tds.c.tf * terms.c.idf, 2))).label("norm"),
+            )
+            .select_from(
+                tds.join(matches, matches.c.doc_id == tds.c.doc_id)
+                .join(terms, terms.c.token_id == tds.c.token_id)
+            )
+            .where(tds.c.tf > 0)
+            .group_by(tds.c.doc_id)
+            .cte("doc_norms")
+        )
         score = cast(
-            matches.c.dot_product / func.nullif(d.c.tfidf_norm * query_norm.c.norm, 0),
+            matches.c.dot_product / func.nullif(doc_norms.c.norm * query_norm.c.norm, 0),
             Float,
         ).label("score")
-        statement = (
+        return (
             select(
                 d.c.title.label("doc_title"),
                 d.c.full_text.label("doc_full_text"),
@@ -447,14 +457,13 @@ class PostgresIndex:
                 score,
             )
             .select_from(
-                matches.join(d, d.c._id == matches.c.doc_id).join(query_norm, true())
+                matches.join(d, d.c._id == matches.c.doc_id)
+                .join(doc_norms, doc_norms.c.doc_id == matches.c.doc_id)
+                .join(query_norm, true())
             )
             .order_by(score.desc())
             .limit(top_k)
         )
-        if where is not None:
-            statement = statement.where(compile_metadata_filter(where, d.c.metadata))
-        return statement
 
     async def retrieve_tfidf(
         self,

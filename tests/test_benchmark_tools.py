@@ -188,7 +188,6 @@ class EvaluationDocumentMappingTests(DatabaseTestCase):
                     """),
                     {"doc_id": doc_id, "token_id": token_id},
                 )
-            await self.index.refresh(connection)
 
     async def test_lookup_keys_match_public_document_ids(self) -> None:
         documents = await self.index.retrieve_bm25(["search"], 1.5, 0.75, 10)

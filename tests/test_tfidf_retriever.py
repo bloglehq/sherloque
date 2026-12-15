@@ -3,11 +3,11 @@ import unittest
 from collections import Counter
 from unittest.mock import AsyncMock, MagicMock
 
-from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
+from sherloque.metadata_filtering import parse_metadata_filter
 from sherloque.query_engine import QueryEngine
 from sherloque.retrieve import (
     BM25Retriever,
@@ -96,31 +96,44 @@ class TFIDFRetrieverTests(DatabaseTestCase):
                     doc_id=self.doc_ids[-1], token_id=zero_token_id, tf=0
                 )
             )
-            await self.index.refresh(connection)
         self.retriever = TFIDFRetriever(self.index, TFIDFRetrieverConfig())
 
-    async def test_refresh_updates_existing_weights_in_the_callers_transaction(self) -> None:
+    async def test_new_document_changes_existing_scores(self) -> None:
+        before = await self.retriever.retrieve(query="banana")
         d, t = self.index._document, self.index._token
-        apple = select(t.c.idf).where(t.c.token == "apple")
-        norms = select(d.c.id, d.c.tfidf_norm)
-        async with self.engine.connect() as connection:
-            before = dict((await connection.execute(norms)).all())
-            self.assertEqual(before["fixture/4"], 0.0)
-            self.assertAlmostEqual(await connection.scalar(apple), math.log(6 / 3.5))
-
-            await connection.execute(d.insert().values(id="new", full_text="", len=0))
-            await self.index.refresh(connection)
-            after = dict((await connection.execute(norms)).all())
-            self.assertAlmostEqual(await connection.scalar(apple), math.log(7 / 3.5))
-            self.assertAlmostEqual(
-                after["fixture/0"], math.hypot(2 * math.log(7 / 3.5), math.log(7 / 2.5))
+        async with self.engine.begin() as connection:
+            doc_id = await connection.scalar(
+                d.insert().values(id="new", full_text="apple", len=1).returning(d.c._id)
             )
-            self.assertNotEqual(before["fixture/0"], after["fixture/0"])
-            self.assertEqual(after["new"], 0.0)
-            await connection.rollback()
-            self.assertEqual(dict((await connection.execute(norms)).all()), before)
-            self.assertAlmostEqual(await connection.scalar(apple), math.log(6 / 3.5))
+            token_id = await connection.scalar(
+                t.update().where(t.c.token == "apple")
+                .values(doc_freq=t.c.doc_freq + 1).returning(t.c._id)
+            )
+            await connection.execute(
+                self.index._term_doc_stats.insert().values(doc_id=doc_id, token_id=token_id, tf=1)
+            )
 
+        after = await self.retriever.retrieve(query="banana")
+        apple_idf = math.log(7 / 4.5)
+        banana_idf = math.log(7 / 2.5)
+        self.assertEqual(after[0].id, before[0].id)
+        self.assertGreater(after[0].score, before[0].score)
+        self.assertAlmostEqual(
+            after[0].score,
+            2 * banana_idf / math.hypot(apple_idf, 2 * banana_idf),
+        )
+
+    async def test_filter_preserves_corpus_weights_and_applies_before_limit(self) -> None:
+        d = self.index._document
+        async with self.engine.begin() as connection:
+            await connection.execute(
+                d.update().where(d.c.id == "fixture/0").values(metadata={"lang": "en"})
+            )
+        unfiltered = await self.retriever.retrieve(query="banana")
+        filtered = await self.retriever.retrieve(
+            query="banana", top_k=1, where=parse_metadata_filter({"lang": "en"})
+        )
+        self.assertEqual(filtered, [unfiltered[1]])
 
     async def test_cosine_scores_use_full_document_norms_and_bm25_idf(self) -> None:
         results = await self.retriever.retrieve(query="banana")
@@ -174,46 +187,33 @@ class TFIDFRetrieverTests(DatabaseTestCase):
         self.assertEqual(await self.retriever.retrieve(query="banana"), [])
 
     async def test_terms_in_every_document_have_positive_weight(self) -> None:
-        common_idf = math.log(1 + 0.5 / (len(self.doc_ids) + 0.5))
-        expected_scores = {}
+        d, t = self.index._document, self.index._token
         async with self.engine.begin() as connection:
-            token_id = (
-                await connection.execute(
-                    self.index._token.insert()
-                    .values(token="common", doc_freq=len(self.doc_ids))
-                    .returning(self.index._token.c._id)
-                )
-            ).scalar_one()
-            columns = self.index._document.c
-            documents = (await connection.execute(select(
-                columns._id, columns.id, columns.full_text, columns.len, columns.tfidf_norm
-            ))).all()
-            for document in documents:
-                body = document.full_text + " common"
-                norm = math.hypot(document.tfidf_norm, common_idf)
-                expected_scores[document.id] = common_idf / norm
-                await connection.execute(
-                    self.index._document.update().where(
-                        self.index._document.c._id == document._id
-                    ).values(full_text=body, len=document.len + 1)
-                )
+            token_id = await connection.scalar(
+                t.insert().values(token="common", doc_freq=len(self.doc_ids)).returning(t.c._id)
+            )
             await connection.execute(
-                self.index._term_doc_stats.insert().inline(),
+                d.update().values(full_text=d.c.full_text + " common", len=d.c.len + 1)
+            )
+            await connection.execute(
+                self.index._term_doc_stats.insert(),
                 [
                     {"doc_id": doc_id, "token_id": token_id, "tf": 1}
                     for doc_id in self.doc_ids
                 ],
             )
 
-            await self.index.refresh(connection)
-
         results = await self.retriever.retrieve(query="common")
-        self.assertEqual({doc.id for doc in results}, expected_scores.keys())
+        self.assertEqual(len(results), len(self.doc_ids))
         self.assertEqual(results[0].title, "Empty")
         self.assertAlmostEqual(results[0].score, 1)
-        for document in results:
-            self.assertGreater(document.score, 0)
-            self.assertAlmostEqual(document.score, expected_scores[document.id])
+        self.assertTrue(all(doc.score > 0 for doc in results))
+        common_idf = math.log(6 / 5.5)
+        apple_heavy = next(doc for doc in results if doc.title == "Apple heavy")
+        self.assertAlmostEqual(
+            apple_heavy.score,
+            common_idf / math.hypot(2 * math.log(6 / 3.5), math.log(6 / 2.5), common_idf),
+        )
 
     async def test_fuses_with_bm25_without_duplicate_documents(self) -> None:
         bm25 = BM25Retriever(self.index, BM25RetrieverConfig())

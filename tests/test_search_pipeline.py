@@ -111,7 +111,6 @@ class SearchPipelineTests(DatabaseTestCase):
                         "token_id": python_token_id,
                     },
                 )
-            await self.index.refresh(connection)
 
         model = DeterministicSearchModel(query_embedding)
         bm25 = BM25Retriever(self.index, BM25RetrieverConfig(top_k=3))

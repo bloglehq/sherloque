@@ -70,25 +70,6 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 set(tables),
                 {"index_config", "document", "token", "token_position", "term_doc_stats", "link"},
             )
-            columns = await connection.run_sync(
-                lambda conn: inspect(conn).get_columns("document", schema=self.index.schema)
-            )
-            norm = next(column for column in columns if column["name"] == "tfidf_norm")
-            self.assertFalse(norm["nullable"])
-            self.assertEqual((await connection.execute(
-                self.index._document.insert().values(
-                    id="empty", full_text="Empty", title="Default norm", len=0
-                ).returning(self.index._document.c.tfidf_norm)
-            )).scalar_one(), 0.0)
-            columns = await connection.run_sync(
-                lambda conn: inspect(conn).get_columns("token", schema=self.index.schema)
-            )
-            idf = next(column for column in columns if column["name"] == "idf")
-            self.assertFalse(idf["nullable"])
-            self.assertEqual((await connection.execute(
-                self.index._token.insert().values(token="unused")
-                .returning(self.index._token.c.idf)
-            )).scalar_one(), 0.0)
             embedding = (
                 await connection.execute(
                     text("""
@@ -170,12 +151,6 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         doc_id=doc_id, token_id=token_id, tf=1
                     )
                 )
-                await connection.execute(
-                    index._document.insert().values(
-                        id="unrelated", full_text="unrelated", title="Unrelated", len=1
-                    )
-                )
-                await index.refresh(connection)
 
         async with self.engine.begin() as connection:
             quote = connection.dialect.identifier_preparer.quote_identifier
@@ -190,7 +165,7 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             tfidf = await index.retrieve_tfidf(["word"], 10)
             dense = await index.retrieve_vector(query_vector, 10)
             self.assertEqual([row.title for row in lexical], [title])
-            self.assertAlmostEqual(lexical[0].score, math.log(2))
+            self.assertAlmostEqual(lexical[0].score, math.log(4 / 3))
             self.assertEqual([row.title for row in tfidf], [title])
             self.assertAlmostEqual(tfidf[0].score, 1.0)
             self.assertEqual(tfidf[0].id, lexical[0].id)
@@ -247,7 +222,6 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         doc_id=doc_id, token_id=token_id, tf=1
                     )
                 )
-            await self.index.refresh(connection)
 
         unfiltered = await self.index.retrieve_bm25(["word"], 1.5, 0.75, 10)
         cases = {
@@ -420,18 +394,6 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             async with self.engine.begin() as connection:
                 await connection.execute(
                     self.index._token.insert().values(token="invalid", doc_freq=-1)
-                )
-        with self.assertRaises(IntegrityError):
-            async with self.engine.begin() as connection:
-                await connection.execute(
-                    self.index._token.insert().values(token="invalid", doc_freq=1, idf=-1)
-                )
-        with self.assertRaises(IntegrityError):
-            async with self.engine.begin() as connection:
-                await connection.execute(
-                    self.index._document.insert().values(
-                        id="invalid", full_text="Invalid norm", title="Invalid", len=2, tfidf_norm=-1
-                    )
                 )
 
     async def test_indexes_in_different_schemas_are_isolated(self) -> None:
