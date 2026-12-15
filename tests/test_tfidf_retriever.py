@@ -281,6 +281,42 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
         for result in await self.index.retrieve_bm25(["apple"], 0, 0, 10):
             self.assertAlmostEqual(result.score, math.log(2))
 
+    async def test_ingestion_preserves_positions_counts_and_document_ids(self) -> None:
+        d = self.index._document
+        t = self.index._token
+        positions = self.index._token_position
+        stats = self.index._term_doc_stats
+        async with self.engine.begin() as connection:
+            first_id = await self.crawler.add_to_index(
+                connection, "fixture://1", "apple banana apple", title="First"
+            )
+            second_id = await self.crawler.add_to_index(connection, "fixture://2", "apple")
+            ids = dict((await connection.execute(select(d.c._id, d.c.id))).all())
+            self.assertEqual(set(ids), {first_id, second_id})
+            self.assertNotEqual(ids[first_id], ids[second_id])
+            occurrences = await connection.execute(
+                select(positions.c.position, t.c.token)
+                .select_from(positions.join(t))
+                .where(positions.c.doc_id == first_id)
+                .order_by(positions.c.position)
+            )
+            self.assertEqual(occurrences.all(), [(0, "apple"), (1, "banana"), (2, "apple")])
+            frequencies = await connection.execute(
+                select(stats.c.doc_id, t.c.token, stats.c.tf, t.c.doc_freq)
+                .select_from(stats.join(t))
+            )
+            self.assertCountEqual(
+                frequencies.all(),
+                [
+                    (first_id, "apple", 2, 2),
+                    (first_id, "banana", 1, 1),
+                    (second_id, "apple", 1, 2),
+                ],
+            )
+
+        results = await self.index.retrieve_tfidf(["banana"], 10)
+        self.assertEqual([(doc.id, doc.title) for doc in results], [(ids[first_id], "First")])
+
     async def test_empty_documents_and_duplicate_urls(self) -> None:
         async with self.engine.begin() as connection:
             first_id = await self.crawler.add_to_index(connection, "fixture://1", "apple")
@@ -295,9 +331,12 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before["fixture://empty"], 0)
         self.assertAlmostEqual((await self.index.retrieve_tfidf(["apple"], 10))[0].score, 1)
 
+        self.crawler.preprocess = AsyncMock()
         async with self.engine.begin() as connection:
             duplicate_id = await self.crawler.add_to_index(connection, "fixture://1", "banana")
+        self.crawler.preprocess.assert_not_awaited()
         self.assertEqual(duplicate_id, first_id)
+        self.assertEqual((await self.index.retrieve_tfidf(["apple"], 10))[0].id, results[0].id)
         self.assertEqual(before, await self.assert_idfs_and_norms({"fixture://1": "apple", "fixture://empty": ""}))
 
     async def test_failed_ingestion_rolls_back_norms_and_term_statistics(self) -> None:
