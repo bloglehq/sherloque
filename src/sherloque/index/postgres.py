@@ -23,7 +23,7 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.ext.asyncio.engine import AsyncEngine
+from sqlalchemy.ext.asyncio.engine import AsyncConnection, AsyncEngine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.schema import CreateSchema
 
@@ -298,6 +298,38 @@ class PostgresIndex:
             if any(t.name not in tables for t in index._metadata.tables.values()):
                 raise ValueError(f"Incomplete Sherloque index in schema {schema!r}")
             return index
+
+    @staticmethod
+    async def refresh_idf_and_norms(conn: AsyncConnection) -> None:
+        """Refresh the index on the writer's search path in its current transaction."""
+        await conn.execute(
+            text("""
+                WITH stats AS (
+                    SELECT COUNT(*)::float AS total_docs FROM document
+                )
+                UPDATE token t
+                SET idf = LN(
+                    (stats.total_docs - t.doc_freq + 0.5) / (t.doc_freq + 0.5) + 1
+                )
+                FROM stats
+            """)
+        )
+        await conn.execute(
+            text("""
+                WITH norms AS (
+                    SELECT d._id AS doc_id,
+                           COALESCE(SQRT(SUM(POWER(tds.tf * t.idf, 2))), 0) AS norm
+                    FROM document d
+                    LEFT JOIN term_doc_stats tds ON tds.doc_id = d._id AND tds.tf > 0
+                    LEFT JOIN token t ON t._id = tds.token_id AND t.doc_freq > 0
+                    GROUP BY d._id
+                )
+                UPDATE document d
+                SET tfidf_norm = norms.norm
+                FROM norms
+                WHERE d._id = norms.doc_id
+            """)
+        )
 
     def _bm25_statement(
         self,
