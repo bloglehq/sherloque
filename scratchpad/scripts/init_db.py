@@ -28,7 +28,7 @@ if str(SRC_DIR) not in sys.path:
 print(load_dotenv(Path(__file__).parent.parent.parent / "src" / "sherloque" / ".env"))
 
 from sherloque.config import get_async_engine  # noqa: E402
-from sherloque.crawler.base import CrawlerBase  # noqa: E402
+from sherloque.index import PostgresIndex  # noqa: E402
 
 SMOKE_DOCUMENTS = (
     {
@@ -117,11 +117,6 @@ NLTK_RESOURCES = (
     ("tokenizers/punkt_tab", "punkt_tab"),
     ("corpora/wordnet", "wordnet"),
 )
-
-
-class SeedIndexer(CrawlerBase):
-    async def crawl(self, pages: list[str], *args, **kwargs):
-        raise NotImplementedError("SeedIndexer does not support crawling.")
 
 
 def ensure_nltk_resources() -> None:
@@ -242,7 +237,6 @@ async def reset_index_tables(engine: AsyncEngine) -> None:
 
 async def seed_smoke_data(engine: AsyncEngine) -> tuple[int, int]:
     ensure_nltk_resources()
-    indexer = SeedIndexer(engine=engine)
     urls = [doc["url"] for doc in SMOKE_DOCUMENTS]
 
     async with engine.connect() as conn:
@@ -257,7 +251,7 @@ async def seed_smoke_data(engine: AsyncEngine) -> tuple[int, int]:
         existing_urls = {row[0] for row in cur}
 
         for doc in SMOKE_DOCUMENTS:
-            await indexer.add_to_index(
+            await PostgresIndex.insert_document(
                 conn=conn,
                 url=doc["url"],
                 title=doc["title"],

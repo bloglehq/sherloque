@@ -31,6 +31,7 @@ from sqlalchemy.schema import CreateSchema
 
 from sherloque.document import Document
 from sherloque.metadata_filtering import MetadataFilterTreeNode
+from sherloque.utils import preprocess_text
 
 from .postgres_metadata_filter import compile_metadata_filter
 
@@ -314,18 +315,18 @@ class PostgresIndex:
                 raise ValueError(f"Incomplete Sherloque index in schema {schema!r}")
             return index
 
-    @staticmethod
-    async def document_id_for_url(conn: AsyncConnection, url: str) -> int | None:
-        """Return the internal row ID for a URL, if it has already been indexed."""
-        d = _writer.document
-        return await conn.scalar(select(d.c._id).where(d.c.url == url))
-
-    @staticmethod
+    @classmethod
     async def insert_document(
-        conn: AsyncConnection, url: str, document: Document, tokens: list[str]
+        cls, conn: AsyncConnection, url: str, text: str, title: str | None = None
     ) -> int:
-        """Store a new document and its token occurrences in the caller's transaction."""
-        d, t = _writer.document, _writer.token
+        """Index a new URL or return its existing row ID. Use one writer per index."""
+        d = _writer.document
+        existing_id = await conn.scalar(select(d.c._id).where(d.c.url == url))
+        if existing_id is not None:
+            return existing_id
+
+        document = Document(text=text, title=title)
+        tokens = preprocess_text(text)
         result = await conn.execute(
             d.insert().values(
                 id=document.id,
@@ -336,10 +337,15 @@ class PostgresIndex:
             )
         )
         doc_id = result.inserted_primary_key[0]
-        if not tokens:
-            return doc_id
+        if tokens:
+            await cls._insert_terms(conn, doc_id, tokens)
+        await cls.refresh(conn)
+        return doc_id
 
-        # Increment document frequency once per distinct term, regardless of repetitions.
+    @staticmethod
+    async def _insert_terms(conn: AsyncConnection, doc_id: int, tokens: list[str]) -> None:
+        t = _writer.token
+        # Each document contributes once per distinct term.
         counts = Counter(tokens)
         rows = await conn.execute(
             pg_insert(t)
@@ -364,7 +370,6 @@ class PostgresIndex:
                 for token, tf in counts.items()
             ],
         )
-        return doc_id
 
     @staticmethod
     async def refresh(conn: AsyncConnection) -> None:

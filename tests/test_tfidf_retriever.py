@@ -1,7 +1,7 @@
 import math
 import unittest
 from collections import Counter
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from sqlalchemy import select, text
@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import DropSchema
 
 from sherloque.config import get_settings
-from sherloque.crawler.base import CrawlerBase
 from sherloque.document import Document
 from sherloque.index import IndexConfig, PostgresIndex
 from sherloque.query_engine import QueryEngine
@@ -224,7 +223,6 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
             connect_args={"server_settings": {"search_path": f"{self.schema},public"}},
         )
         self.index = await PostgresIndex.create(self.engine, self.schema, IndexConfig())
-        self.crawler = CrawlerBase(self.engine)
 
     async def asyncTearDown(self) -> None:
         if not hasattr(self, "engine"):
@@ -263,7 +261,7 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
         }
         async with self.engine.begin() as connection:
             for url, body in documents.items():
-                await self.crawler.add_to_index(connection, url, body, title=url)
+                await PostgresIndex.insert_document(connection, url, body, title=url)
         before = await self.assert_idfs_and_norms(documents)
         self.assertEqual((await self.index.retrieve_tfidf(["apple"], 1))[0].title, "fixture://1")
         for result in await self.index.retrieve_bm25(["apple"], 0, 0, 10):
@@ -271,7 +269,7 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
 
         documents["fixture://4"] = "carrot"
         async with self.engine.begin() as connection:
-            await self.crawler.add_to_index(connection, "fixture://4", "carrot")
+            await PostgresIndex.insert_document(connection, "fixture://4", "carrot")
 
         after = await self.assert_idfs_and_norms(documents)
         self.assertTrue(all(after[url] != norm for url, norm in before.items()))
@@ -287,10 +285,10 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
         positions = self.index._token_position
         stats = self.index._term_doc_stats
         async with self.engine.begin() as connection:
-            first_id = await self.crawler.add_to_index(
+            first_id = await PostgresIndex.insert_document(
                 connection, "fixture://1", "apple banana apple", title="First"
             )
-            second_id = await self.crawler.add_to_index(connection, "fixture://2", "apple")
+            second_id = await PostgresIndex.insert_document(connection, "fixture://2", "apple")
             ids = dict((await connection.execute(select(d.c._id, d.c.id))).all())
             self.assertEqual(set(ids), {first_id, second_id})
             self.assertNotEqual(ids[first_id], ids[second_id])
@@ -319,33 +317,33 @@ class TFIDFIngestionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_documents_and_duplicate_urls(self) -> None:
         async with self.engine.begin() as connection:
-            first_id = await self.crawler.add_to_index(connection, "fixture://1", "apple")
+            first_id = await PostgresIndex.insert_document(connection, "fixture://1", "apple")
         await self.assert_idfs_and_norms({"fixture://1": "apple"})
         results = await self.index.retrieve_tfidf(["apple"], 10)
         self.assertEqual(len(results), 1)
         self.assertAlmostEqual(results[0].score, 1)
 
         async with self.engine.begin() as connection:
-            await self.crawler.add_to_index(connection, "fixture://empty", "")
+            await PostgresIndex.insert_document(connection, "fixture://empty", "")
         before = await self.assert_idfs_and_norms({"fixture://1": "apple", "fixture://empty": ""})
         self.assertEqual(before["fixture://empty"], 0)
         self.assertAlmostEqual((await self.index.retrieve_tfidf(["apple"], 10))[0].score, 1)
 
-        self.crawler.preprocess = AsyncMock()
         async with self.engine.begin() as connection:
-            duplicate_id = await self.crawler.add_to_index(connection, "fixture://1", "banana")
-        self.crawler.preprocess.assert_not_awaited()
+            with patch("sherloque.index.postgres.preprocess_text") as preprocess:
+                duplicate_id = await PostgresIndex.insert_document(connection, "fixture://1", "banana")
+                preprocess.assert_not_called()
         self.assertEqual(duplicate_id, first_id)
         self.assertEqual((await self.index.retrieve_tfidf(["apple"], 10))[0].id, results[0].id)
         self.assertEqual(before, await self.assert_idfs_and_norms({"fixture://1": "apple", "fixture://empty": ""}))
 
     async def test_failed_ingestion_rolls_back_norms_and_term_statistics(self) -> None:
         async with self.engine.begin() as connection:
-            await self.crawler.add_to_index(connection, "fixture://1", "apple")
+            await PostgresIndex.insert_document(connection, "fixture://1", "apple")
         before = await self.assert_idfs_and_norms({"fixture://1": "apple"})
         with self.assertRaisesRegex(RuntimeError, "rollback"):
             async with self.engine.begin() as connection:
-                await self.crawler.add_to_index(connection, "fixture://2", "banana")
+                await PostgresIndex.insert_document(connection, "fixture://2", "banana")
                 norm = (await connection.execute(
                     text("SELECT tfidf_norm FROM document WHERE url = 'fixture://1'")
                 )).scalar_one()
