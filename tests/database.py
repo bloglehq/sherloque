@@ -15,6 +15,7 @@ HYBRID = IndexConfig(
 
 
 class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
+    config = HYBRID
     engine: AsyncEngine
 
     async def asyncSetUp(self) -> None:
@@ -30,7 +31,7 @@ class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
                 "server_settings": {"search_path": f"{self.schema},public"}
             },
         )
-        self.index = await PostgresIndex.create(self.engine, self.schema, HYBRID)
+        self.index = await PostgresIndex.create(self.engine, self.schema, self.config)
         await self.engine.dispose()  # Register codecs only after installing pgvector.
 
         @event.listens_for(self.engine.sync_engine, "connect")
