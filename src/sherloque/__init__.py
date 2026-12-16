@@ -77,6 +77,14 @@ class Sherloque:
             rerankers=rerankers,
         )
 
+    async def upsert(self, document: Document) -> None:
+        """Insert or fully replace a lexical document with the same ID."""
+        await self.index.upsert(document)
+
+    async def delete(self, document_id: str) -> None:
+        """Delete a document by public ID if present."""
+        await self.index.delete(document_id)
+
     async def search(self, *, query: str, limit: int, where: dict | None = None):
         assert limit > 0, "`limit` has to be >0"
 
