@@ -1,23 +1,20 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from sherloque.context import BuildContext
 from sherloque.document import Document
 from sherloque.metadata_filtering import MetadataFilterTreeNode
 from sherloque.utils import validate_weight
 
 
 @dataclass
-class RetrieverConfig(ABC):
-    """Build a retriever with a relative fusion weight. Zero disables it."""
+class RetrieverConfig:
+    """Relative fusion weight and candidate count. A zero weight skips retrieval."""
 
     weight: float = 1.0
+    top_k: int = 10
 
     def __post_init__(self) -> None:
         validate_weight(self.weight)
-
-    @abstractmethod
-    def build(self, context: BuildContext) -> "BaseRetriever": ...
 
 
 class BaseRetriever(ABC):

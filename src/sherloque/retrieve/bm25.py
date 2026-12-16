@@ -2,7 +2,6 @@ from dataclasses import dataclass
 
 from nltk import WordNetLemmatizer, word_tokenize
 
-from sherloque.context import BuildContext
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
 from sherloque.metadata_filtering import MetadataFilterTreeNode
@@ -14,10 +13,6 @@ from .base import BaseRetriever, RetrieverConfig
 class BM25RetrieverConfig(RetrieverConfig):
     k1: float = 1.5
     b: float = 0.75
-    top_k: int = 10
-
-    def build(self, context: BuildContext) -> "BM25Retriever":
-        return BM25Retriever(context.index, self)
 
 
 class BM25Retriever(BaseRetriever):

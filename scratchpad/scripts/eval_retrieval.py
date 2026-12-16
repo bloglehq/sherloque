@@ -89,8 +89,8 @@ from sherloque.rank import CrossEncoderReRanker  # noqa: E402
 from sherloque.retrieve import (  # noqa: E402
     BM25Retriever,
     BM25RetrieverConfig,
+    RetrieverConfig,
     VectorRetriever,
-    VectorRetrieverConfig,
 )
 
 LOG = logging.getLogger("eval_retrieval")
@@ -363,7 +363,7 @@ async def run_all_modes(
     bm25 = BM25Retriever(index, BM25RetrieverConfig(k1=k1, b=b, top_k=top_k))
     vector = VectorRetriever(
         index,
-        VectorRetrieverConfig(top_k=top_k),
+        RetrieverConfig(top_k=top_k),
         embedding_model,
     )
     fusion = ReciprocalRankFusion(k=rrf_k)

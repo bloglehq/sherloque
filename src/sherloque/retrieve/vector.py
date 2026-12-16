@@ -1,6 +1,3 @@
-from dataclasses import dataclass
-
-from sherloque.context import BuildContext
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
 from sherloque.metadata_filtering import MetadataFilterTreeNode
@@ -16,21 +13,11 @@ QWEN3_QUERY_TASK = (
 )
 
 
-@dataclass
-class VectorRetrieverConfig(RetrieverConfig):
-    top_k: int = 10
-
-    def build(self, context: BuildContext) -> "VectorRetriever":
-        # Reject incompatible indexes before initializing the model provider.
-        context.index.config.require_embedding()
-        return VectorRetriever(context.index, self, context.model_provider)
-
-
 class VectorRetriever(BaseRetriever):
     def __init__(
         self,
         index: PostgresIndex,
-        config: VectorRetrieverConfig,
+        config: RetrieverConfig,
         model_client: BaseModelProvider,
     ):
         self.embedding = index.config.require_embedding()
@@ -60,7 +47,4 @@ class VectorRetriever(BaseRetriever):
         )
 
 
-__all__ = [
-    "VectorRetriever",
-    "VectorRetrieverConfig",
-]
+__all__ = ["VectorRetriever"]

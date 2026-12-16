@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from sherloque import BuildContext, IndexConfig, Sherloque
+from sherloque import IndexConfig, Sherloque
 from sherloque.config import Settings
 from sherloque.document import Document
 from sherloque.fuse import BordaCountFusion, Ranking, ReciprocalRankFusion
@@ -9,22 +9,20 @@ from sherloque.metadata_filtering import (
     InvalidMetadataFilterError,
     parse_metadata_filter,
 )
-from sherloque.rank import CrossEncoderRerankerConfig, TitleMatchRerankerConfig
+from sherloque.rank import CrossEncoderReRanker, TitleMatchReranker
 from sherloque.retrieve import (
     BaseRetriever,
     BM25Retriever,
     BM25RetrieverConfig,
     RetrieverConfig,
     TFIDFRetriever,
-    TFIDFRetrieverConfig,
     VectorRetriever,
-    VectorRetrieverConfig,
 )
 from tests.database import HYBRID
 
 
 def make_retriever(*documents: Document, config: RetrieverConfig | None = None) -> MagicMock:
-    retriever = MagicMock(spec=BaseRetriever, config=config or BM25RetrieverConfig())
+    retriever = MagicMock(spec=BaseRetriever, config=config or RetrieverConfig())
     retriever.retrieve = AsyncMock(return_value=list(documents))
     return retriever
 
@@ -67,7 +65,6 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         second_retriever = make_retriever(
             Document(id="two", title="Two", text="Second document", score=0.95),
             Document(id="three", title="Three", text="Third document", score=0.7),
-            config=VectorRetrieverConfig(),
         )
         expected = [Document(id="two", title="Two", text="Second document", score=0.99)]
         reranker = MagicMock()
@@ -110,8 +107,8 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         first = Document(id="one", text="First")
         second = Document(id="two", text="Second")
         bm25 = make_retriever(first, second, config=BM25RetrieverConfig(weight=2))
-        tfidf = make_retriever(config=TFIDFRetrieverConfig(weight=0))
-        vector = make_retriever(second, first, config=VectorRetrieverConfig(weight=3))
+        tfidf = make_retriever(config=RetrieverConfig(weight=0))
+        vector = make_retriever(second, first, config=RetrieverConfig(weight=3))
         reranker = MagicMock()
         reranker.rank = AsyncMock(return_value=[first])
         search = Sherloque(
@@ -129,8 +126,8 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_custom_fuser_receives_only_enabled_rankings(self) -> None:
         doc = Document(id="doc", text="Title")
         index = MagicMock(retrieve_tfidf=AsyncMock(return_value=[doc]))
-        tfidf = TFIDFRetriever(index, TFIDFRetrieverConfig(weight=2))
-        disabled = make_retriever(config=VectorRetrieverConfig(weight=0))
+        tfidf = TFIDFRetriever(index, RetrieverConfig(weight=2))
+        disabled = make_retriever(config=RetrieverConfig(weight=0))
         fuser = MagicMock()
         fuser.fuse.return_value = [doc]
         search = Sherloque(index, [disabled, tfidf], fuser, [])
@@ -143,13 +140,14 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(results, [doc])
 
-    def test_all_configs_accept_weight_as_the_first_argument(self) -> None:
-        for config in (BM25RetrieverConfig, TFIDFRetrieverConfig, VectorRetrieverConfig):
-            self.assertEqual(config(2), config(weight=2))
+    def test_configs_share_weight_and_candidate_count(self) -> None:
+        for config in (RetrieverConfig, BM25RetrieverConfig):
+            self.assertEqual(config().weight, 1)
+            self.assertEqual(config().top_k, 10)
+            self.assertEqual(config(2, 20), config(weight=2, top_k=20))
 
     def test_all_configs_reject_invalid_weights(self) -> None:
-        for config in (BM25RetrieverConfig, TFIDFRetrieverConfig, VectorRetrieverConfig):
-            self.assertEqual(config().weight, 1)
+        for config in (RetrieverConfig, BM25RetrieverConfig):
             for weight in (-1, float("inf"), float("nan")):
                 with self.subTest(config=config, weight=weight), self.assertRaises(ValueError):
                     config(weight=weight)
@@ -174,11 +172,15 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         bm25, vector = s.retrievers
         self.assertIsInstance(bm25, BM25Retriever)
         self.assertIsInstance(vector, VectorRetriever)
+        self.assertEqual(bm25.config, BM25RetrieverConfig())
+        self.assertEqual(vector.config, RetrieverConfig())
         self.assertIsInstance(s.fuser, ReciprocalRankFusion)
         self.assertIs(bm25.index, s.index)
         self.assertIs(vector.index, s.index)
         self.assertIs(vector.model_client, provider)
         (reranker,) = s.rerankers
+        self.assertIsInstance(reranker, CrossEncoderReRanker)
+        self.assertIs(reranker.engine, engine)
         self.assertIs(reranker.model_client, provider)
         self.assertIs(s.index, self.open.return_value)
         self.open.assert_awaited_once_with(engine=engine, schema="docs")
@@ -201,93 +203,25 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.embed_model, HYBRID.embedding.model)
         self.assertEqual(provider.rerank_model, "rerank-y")
 
-    async def test_reranking_on_lexical_index_uses_provider_settings(self) -> None:
+    async def test_lexical_defaults_need_no_provider(self):
         self.open.return_value.config = IndexConfig()
-        settings = Settings(
-            openrouter_api_key="key",
-            openrouter_embed_model="embed-x",
-            openrouter_rerank_model="rerank-y",
-        )
-        with patch("sherloque.defaults.OpenRouterModelProvider") as provider:
-            await Sherloque.from_settings(
-                schema="docs",
-                engine=MagicMock(),
-                settings=settings,
-                rerankers=[CrossEncoderRerankerConfig()],
-            )
-            provider.assert_called_once_with(
-                api_key="key", embed_model="embed-x", rerank_model="rerank-y"
-            )
-
-    async def test_builds_only_the_requested_retrievers_in_order(self) -> None:
-        configs = [VectorRetrieverConfig(top_k=30), BM25RetrieverConfig(top_k=50)]
-        s = await Sherloque.from_settings(
-            schema="docs",
-            engine=MagicMock(),
-            model_provider=MagicMock(),
-            retrievers=configs,
-        )
-
-        vector, bm25 = s.retrievers
-        self.assertIsInstance(vector, VectorRetriever)
-        self.assertIsInstance(bm25, BM25Retriever)
-        self.assertEqual([retriever.config for retriever in s.retrievers], configs)
-
-    async def test_explicit_selection_requires_an_enabled_retriever(self) -> None:
-        for configs in ([], [BM25RetrieverConfig(weight=0)]):
-            with self.subTest(configs=configs), self.assertRaisesRegex(ValueError, "positive weight"):
-                await Sherloque.from_settings(schema="docs", retrievers=configs)
-        self.open.assert_not_awaited()
-
-    async def test_custom_config_can_build_a_retriever_without_a_provider(self) -> None:
-        doc = Document(id="custom", text="Custom result")
-
-        class CustomConfig(RetrieverConfig):
-            def build(self, context: BuildContext) -> BaseRetriever:
-                return MagicMock(
-                    spec=BaseRetriever, config=self, index=context.index,
-                    retrieve=AsyncMock(return_value=[doc]),
-                )
-
         with patch("sherloque.default_model_provider") as provider:
-            search = await Sherloque.from_settings(
-                schema="docs", engine=MagicMock(), retrievers=[CustomConfig(weight=2)],
-                rerankers=[],
-            )
-            results = await search.search(query="query", limit=1)
+            search = await Sherloque.from_settings(schema="docs", engine=MagicMock())
             provider.assert_not_called()
+        self.assertEqual(len(search.retrievers), 1)
+        self.assertIsInstance(search.retrievers[0], BM25Retriever)
+        self.assertIsInstance(search.fuser, ReciprocalRankFusion)
+        self.assertEqual(search.rerankers, [])
 
-        (custom,) = search.retrievers
-        self.assertIs(custom.index, search.index)
-        self.assertEqual([result.id for result in results], [doc.id])
-        self.assertAlmostEqual(results[0].score, 2 / 61)
 
-    async def test_vector_only_and_reranker_share_one_provider(self) -> None:
-        with patch("sherloque.default_model_provider") as provider:
-            search = await Sherloque.from_settings(
-                schema="docs", engine=MagicMock(), retrievers=[VectorRetrieverConfig()],
-                rerankers=[CrossEncoderRerankerConfig()],
-            )
-            provider.assert_called_once()
-
-        (vector,) = search.retrievers
-        self.assertIsInstance(vector, VectorRetriever)
-        self.assertIs(vector.model_client, provider.return_value)
-        self.assertIs(search.rerankers[0].model_client, vector.model_client)
+class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.index = MagicMock(config=HYBRID)
 
     async def test_tfidf_can_run_alone_on_a_lexical_index(self):
-        self.open.return_value.config = IndexConfig()
-        config = TFIDFRetrieverConfig(top_k=20)
-        with patch("sherloque.default_model_provider") as provider:
-            search = await Sherloque.from_settings(
-                schema="docs", engine=MagicMock(), retrievers=[config],
-            )
-            provider.assert_not_called()
-
-        (tfidf,) = search.retrievers
-        self.assertIsInstance(tfidf, TFIDFRetriever)
-        self.assertIs(tfidf.index, search.index)
-        self.assertIs(tfidf.config, config)
+        self.index.config = IndexConfig()
+        tfidf = TFIDFRetriever(self.index, RetrieverConfig(top_k=20))
+        search = Sherloque(self.index, [tfidf], ReciprocalRankFusion(), [])
         doc = Document(id="one", text="First", score=0.8)
         search.index.retrieve_bm25 = AsyncMock()
         search.index.retrieve_tfidf = AsyncMock(return_value=[doc])
@@ -302,15 +236,16 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         search.index.retrieve_bm25.assert_not_awaited()
 
     async def test_zero_vector_weight_skips_embedding_and_vector_search(self):
-        with patch("sherloque.default_model_provider") as provider:
-            search = await Sherloque.from_settings(
-                schema="docs",
-                engine=MagicMock(),
-                retrievers=[BM25RetrieverConfig(weight=2), VectorRetrieverConfig(weight=0)],
-                rerankers=[],
-            )
-            provider.assert_not_called()
-        self.assertEqual(len(search.retrievers), 1)
+        provider = MagicMock(embed=AsyncMock())
+        search = Sherloque(
+            index=self.index,
+            retrievers=[
+                BM25Retriever(self.index, BM25RetrieverConfig(weight=2)),
+                VectorRetriever(self.index, RetrieverConfig(weight=0), provider),
+            ],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[],
+        )
         first = Document(id="one", text="First")
         second = Document(id="two", text="Second")
         search.index.retrieve_bm25 = AsyncMock(return_value=[first, second])
@@ -321,18 +256,20 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([doc.id for doc in results], ["one", "two"])
         self.assertAlmostEqual(results[0].score, 2 / 61)
         self.assertEqual(await search.retrieve(query="query"), results)
+        provider.embed.assert_not_awaited()
         search.index.retrieve_vector.assert_not_awaited()
 
     async def test_raw_rankings_can_be_fused_twice_without_repeating_retrieval(self):
         fuser = MagicMock()
         provider = MagicMock(rerank=AsyncMock())
-        search = await Sherloque.from_settings(
-            schema="docs",
-            engine=MagicMock(),
-            model_provider=provider,
-            retrievers=[BM25RetrieverConfig(weight=2), TFIDFRetrieverConfig()],
+        search = Sherloque(
+            index=self.index,
+            retrievers=[
+                BM25Retriever(self.index, BM25RetrieverConfig(weight=2)),
+                TFIDFRetriever(self.index, RetrieverConfig()),
+            ],
             fuser=fuser,
-            rerankers=[CrossEncoderRerankerConfig()],
+            rerankers=[CrossEncoderReRanker(self.index.engine, provider)],
         )
         search.index.retrieve_bm25 = AsyncMock(return_value=[
             Document(id="a", text="First", score=5.0),
@@ -367,15 +304,15 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         first = Document(id="first", text="First")
         second = Document(id="second", text="Second")
         fuser.fuse.return_value = [second, first]
-        search = await Sherloque.from_settings(
-            schema="docs", engine=MagicMock(), model_provider=provider,
+        search = Sherloque(
+            index=self.index,
             retrievers=[
-                BM25RetrieverConfig(weight=3),
-                TFIDFRetrieverConfig(weight=2),
-                VectorRetrieverConfig(weight=1),
+                BM25Retriever(self.index, BM25RetrieverConfig(weight=3)),
+                TFIDFRetriever(self.index, RetrieverConfig(weight=2)),
+                VectorRetriever(self.index, RetrieverConfig(weight=1), provider),
             ],
             fuser=fuser,
-            rerankers=[CrossEncoderRerankerConfig()],
+            rerankers=[CrossEncoderReRanker(self.index.engine, provider)],
         )
         search.index.retrieve_bm25 = AsyncMock(return_value=[first])
         search.index.retrieve_tfidf = AsyncMock(return_value=[second, first])
@@ -400,10 +337,14 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock(return_value=[(2, 0.95), (0, 0.5), (1, 0.1)])
-        search = await Sherloque.from_settings(
-            schema="docs", engine=MagicMock(), model_provider=provider,
-            retrievers=[BM25RetrieverConfig(weight=1), VectorRetrieverConfig(weight=2)],
-            rerankers=[CrossEncoderRerankerConfig()],
+        search = Sherloque(
+            index=self.index,
+            retrievers=[
+                BM25Retriever(self.index, BM25RetrieverConfig()),
+                VectorRetriever(self.index, RetrieverConfig(weight=2), provider),
+            ],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[CrossEncoderReRanker(self.index.engine, provider)],
         )
         search.index.retrieve_bm25 = AsyncMock(return_value=[lexical, shared])
         search.index.retrieve_vector = AsyncMock(return_value=[semantic, shared])
@@ -416,62 +357,31 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([doc.id for doc in results], [lexical.id])
         self.assertEqual(results[0].score, 0.95)
 
-    async def test_lexical_defaults_need_no_provider(self):
-        self.open.return_value.config = IndexConfig()
-        with patch("sherloque.default_model_provider") as provider:
-            search = await Sherloque.from_settings(schema="docs", engine=MagicMock())
-            provider.assert_not_called()
-        self.assertEqual(len(search.retrievers), 1)
-        self.assertIsInstance(search.retrievers[0], BM25Retriever)
-        self.assertIsInstance(search.fuser, ReciprocalRankFusion)
-        self.assertEqual(search.rerankers, [])
-        with patch("sherloque.default_model_provider") as provider:
-            with self.assertRaisesRegex(ValueError, "embeddings enabled"):
-                await Sherloque.from_settings(
-                    schema="docs", engine=MagicMock(), retrievers=[VectorRetrieverConfig()]
-                )
-            provider.assert_not_called()
-
-    async def test_explicit_rerankers_override_index_defaults(self):
-        for config, rerankers in [(HYBRID, []), (IndexConfig(), [CrossEncoderRerankerConfig()])]:
-            self.open.return_value.config = config
-            search = await Sherloque.from_settings(
-                schema="docs",
-                engine=MagicMock(),
-                model_provider=MagicMock(),
-                rerankers=rerankers,
-            )
-            self.assertEqual(len(search.rerankers), len(rerankers))
-
     async def test_title_match_reranks_without_a_model_provider(self):
-        with patch("sherloque.default_model_provider") as provider:
-            search = await Sherloque.from_settings(
-                schema="docs",
-                engine=MagicMock(),
-                retrievers=[BM25RetrieverConfig()],
-                rerankers=[TitleMatchRerankerConfig()],
-            )
-            search.index.retrieve_bm25 = AsyncMock(return_value=[
-                Document(id="a", text="Python in the body"),
-                Document(id="b", title="Python basics", text="Second"),
-            ])
+        search = Sherloque(
+            self.index,
+            [BM25Retriever(self.index, BM25RetrieverConfig())],
+            ReciprocalRankFusion(),
+            [TitleMatchReranker()],
+        )
+        search.index.retrieve_bm25 = AsyncMock(return_value=[
+            Document(id="a", text="Python in the body"),
+            Document(id="b", title="Python basics", text="Second"),
+        ])
 
-            results = await search.search(query="python", limit=1)
+        results = await search.search(query="python", limit=1)
 
-        provider.assert_not_called()
         self.assertEqual([doc.id for doc in results], ["b"])
 
     async def test_rerankers_run_in_order_before_the_final_limit(self):
         provider = MagicMock()
         provider.rerank = AsyncMock(return_value=[(1, 0.9), (0, 0.1)])
         fuser = BordaCountFusion()
-        search = await Sherloque.from_settings(
-            "docs",
-            [BM25RetrieverConfig()],
+        search = Sherloque(
+            self.index,
+            [BM25Retriever(self.index, BM25RetrieverConfig())],
             fuser,
-            [TitleMatchRerankerConfig(), CrossEncoderRerankerConfig()],
-            engine=MagicMock(),
-            model_provider=provider,
+            [TitleMatchReranker(), CrossEncoderReRanker(self.index.engine, provider)],
         )
         search.index.retrieve_bm25 = AsyncMock(return_value=[
             Document(id="a", text="First"),

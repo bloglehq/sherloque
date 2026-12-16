@@ -1,15 +1,9 @@
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from sherloque.context import BuildContext
 from sherloque.document import Document
 from sherloque.model_providers import BaseModelProvider
 
-from .base import BaseReranker, RerankerConfig
-
-
-class CrossEncoderRerankerConfig(RerankerConfig):
-    def build(self, context: BuildContext) -> "CrossEncoderReRanker":
-        return CrossEncoderReRanker(context.index.engine, context.model_provider)
+from .base import BaseReranker
 
 
 class CrossEncoderReRanker(BaseReranker):
@@ -32,7 +26,4 @@ class CrossEncoderReRanker(BaseReranker):
         ]
 
 
-__all__ = [
-    "CrossEncoderReRanker",
-    "CrossEncoderRerankerConfig",
-]
+__all__ = ["CrossEncoderReRanker"]

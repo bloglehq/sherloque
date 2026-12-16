@@ -13,8 +13,8 @@ from sherloque.metadata_filtering import parse_metadata_filter
 from sherloque.retrieve import (
     BM25Retriever,
     BM25RetrieverConfig,
+    RetrieverConfig,
     TFIDFRetriever,
-    TFIDFRetrieverConfig,
 )
 from tests.database import DatabaseTestCase
 
@@ -24,7 +24,7 @@ class TFIDFRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         index = MagicMock(spec=PostgresIndex)
         document = Document(id="banana", text="banana recipe", score=0.8)
         index.retrieve_tfidf = AsyncMock(return_value=[document])
-        retriever = TFIDFRetriever(index, TFIDFRetrieverConfig(top_k=4))
+        retriever = TFIDFRetriever(index, RetrieverConfig(top_k=4))
 
         results = await retriever.retrieve(query="BANANA recipes, banana!")
 
@@ -36,7 +36,7 @@ class TFIDFRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
     async def test_preserves_zero_limit_override(self) -> None:
         index = MagicMock(spec=PostgresIndex)
         index.retrieve_tfidf = AsyncMock(return_value=[])
-        retriever = TFIDFRetriever(index, TFIDFRetrieverConfig(top_k=4))
+        retriever = TFIDFRetriever(index, RetrieverConfig(top_k=4))
 
         self.assertEqual(await retriever.retrieve(query="banana", top_k=0), [])
 
@@ -97,7 +97,7 @@ class TFIDFRetrieverTests(DatabaseTestCase):
                     doc_id=self.doc_ids[-1], token_id=zero_token_id, tf=0
                 )
             )
-        self.retriever = TFIDFRetriever(self.index, TFIDFRetrieverConfig())
+        self.retriever = TFIDFRetriever(self.index, RetrieverConfig())
 
     async def test_new_document_changes_existing_scores(self) -> None:
         before = await self.retriever.retrieve(query="banana")
@@ -222,13 +222,13 @@ class TFIDFRetrieverTests(DatabaseTestCase):
             (1, 3, "Apple heavy"),
         ]:
             with self.subTest(bm25_weight=bm25_weight):
-                search = await Sherloque.from_settings(
-                    schema=self.schema,
-                    engine=self.engine,
+                search = Sherloque(
+                    index=self.index,
                     retrievers=[
-                        BM25RetrieverConfig(weight=bm25_weight),
-                        TFIDFRetrieverConfig(weight=tfidf_weight),
+                        BM25Retriever(self.index, BM25RetrieverConfig(weight=bm25_weight)),
+                        TFIDFRetriever(self.index, RetrieverConfig(weight=tfidf_weight)),
                     ],
+                    fuser=ReciprocalRankFusion(),
                     rerankers=[],
                 )
 

@@ -1,6 +1,5 @@
 from abc import ABC, abstractmethod
 
-from sherloque.context import BuildContext
 from sherloque.document import Document
 
 
@@ -11,9 +10,4 @@ class BaseReranker(ABC):
     ) -> list[Document]: ...
 
 
-class RerankerConfig(ABC):
-    @abstractmethod
-    def build(self, context: BuildContext) -> BaseReranker: ...
-
-
-__all__ = ["BaseReranker", "RerankerConfig"]
+__all__ = ["BaseReranker"]

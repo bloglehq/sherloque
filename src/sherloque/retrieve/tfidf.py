@@ -1,6 +1,3 @@
-from dataclasses import dataclass
-
-from sherloque.context import BuildContext
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
 from sherloque.metadata_filtering import MetadataFilterTreeNode
@@ -9,18 +6,10 @@ from sherloque.utils import preprocess_text
 from .base import BaseRetriever, RetrieverConfig
 
 
-@dataclass
-class TFIDFRetrieverConfig(RetrieverConfig):
-    top_k: int = 10
-
-    def build(self, context: BuildContext) -> "TFIDFRetriever":
-        return TFIDFRetriever(context.index, self)
-
-
 class TFIDFRetriever(BaseRetriever):
     """TF-IDF cosine retrieval over the existing lexical index."""
 
-    def __init__(self, index: PostgresIndex, config: TFIDFRetrieverConfig):
+    def __init__(self, index: PostgresIndex, config: RetrieverConfig):
         self.index = index
         self.config = config
 
@@ -38,7 +27,4 @@ class TFIDFRetriever(BaseRetriever):
         )
 
 
-__all__ = [
-    "TFIDFRetriever",
-    "TFIDFRetrieverConfig",
-]
+__all__ = ["TFIDFRetriever"]

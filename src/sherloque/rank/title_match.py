@@ -1,14 +1,8 @@
 import re
 
-from sherloque.context import BuildContext
 from sherloque.document import Document
 
-from .base import BaseReranker, RerankerConfig
-
-
-class TitleMatchRerankerConfig(RerankerConfig):
-    def build(self, context: BuildContext) -> "TitleMatchReranker":
-        return TitleMatchReranker()
+from .base import BaseReranker
 
 
 class TitleMatchReranker(BaseReranker):
@@ -35,4 +29,4 @@ class TitleMatchReranker(BaseReranker):
         return (matches + others)[:top_k]
 
 
-__all__ = ["TitleMatchReranker", "TitleMatchRerankerConfig"]
+__all__ = ["TitleMatchReranker"]

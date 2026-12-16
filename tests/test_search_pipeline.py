@@ -1,14 +1,6 @@
 from sqlalchemy import text
 
 from sherloque import Sherloque
-from sherloque.fuse import ReciprocalRankFusion
-from sherloque.rank import CrossEncoderReRanker
-from sherloque.retrieve import (
-    BM25Retriever,
-    BM25RetrieverConfig,
-    VectorRetriever,
-    VectorRetrieverConfig,
-)
 from sherloque.retrieve.vector import QWEN3_QUERY_TASK
 from tests.database import EMBED_DIM, DatabaseTestCase
 
@@ -114,23 +106,12 @@ class SearchPipelineTests(DatabaseTestCase):
                 )
 
         model = DeterministicSearchModel(query_embedding)
-        bm25 = BM25Retriever(self.index, BM25RetrieverConfig(top_k=3))
-        lexical_candidates = await bm25.retrieve(query="python")
+        search = await Sherloque.from_settings(
+            schema=self.schema, engine=self.engine, model_provider=model
+        )
+        lexical_candidates = await search.retrievers[0].retrieve(query="python")
         expected_document = next(
             doc for doc in lexical_candidates if doc.title == "Semantic answer"
-        )
-        search = Sherloque(
-            index=self.index,
-            retrievers=[
-                bm25,
-                VectorRetriever(
-                    self.index,
-                    VectorRetrieverConfig(top_k=3),
-                    model,
-                ),
-            ],
-            fuser=ReciprocalRankFusion(),
-            rerankers=[CrossEncoderReRanker(self.engine, model)],
         )
 
         results = await search.search(query="python", limit=3)

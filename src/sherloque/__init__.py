@@ -3,20 +3,20 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sherloque.document import Document
 
 from .config import Settings, get_async_engine, get_settings
-from .context import BuildContext
 from .crawler import *
-from .defaults import (
-    default_fuser,
-    default_model_provider,
-    default_rerankers,
-    default_retrievers,
-)
+from .defaults import default_fuser, default_model_provider
 from .fuse import FusionStrategy, Ranking
 from .index import EmbeddingConfig, IndexConfig, PostgresIndex
 from .metadata_filtering import parse_metadata_filter
 from .model_providers import BaseModelProvider
-from .rank import BaseReranker, RerankerConfig
-from .retrieve import BaseRetriever, RetrieverConfig
+from .rank import BaseReranker, CrossEncoderReRanker
+from .retrieve import (
+    BaseRetriever,
+    BM25Retriever,
+    BM25RetrieverConfig,
+    RetrieverConfig,
+    VectorRetriever,
+)
 
 
 class Sherloque:
@@ -36,46 +36,27 @@ class Sherloque:
     async def from_settings(
         cls,
         schema: str,
-        retrievers: list[RetrieverConfig] | None = None,
-        fuser: FusionStrategy | None = None,
-        rerankers: list[RerankerConfig] | None = None,
         settings: Settings | None = None,
         engine: AsyncEngine | None = None,
         model_provider: BaseModelProvider | None = None,
     ) -> "Sherloque":
-        """Open an index and build retrievers and rerankers in the supplied order.
+        """Open an index with BM25 and reciprocal rank fusion.
 
-        By default, use BM25 and add vector search when the index has embeddings.
-        Fuse results with reciprocal rank fusion by default. Hybrid indexes also
-        default to cross-encoder reranking. Each stage can be overridden independently.
-        Pass rerankers=[] to skip reranking. Zero-weight retrievers are skipped.
+        Indexes with embeddings also use vector search and cross-encoder reranking.
+        Pass components directly to Sherloque() for a custom pipeline.
         """
-        if retrievers is not None:
-            retrievers = [config for config in retrievers if config.weight > 0]
-            if not retrievers:
-                raise ValueError("At least one retriever must have a positive weight")
-
         engine = engine or get_async_engine()
         index = await PostgresIndex.open(engine=engine, schema=schema)
-        if retrievers is None:
-            retrievers = default_retrievers(index.config)
-        if fuser is None:
-            fuser = default_fuser()
-        if rerankers is None:
-            rerankers = default_rerankers(index.config)
+        retrievers: list[BaseRetriever] = [BM25Retriever(index, BM25RetrieverConfig())]
+        rerankers: list[BaseReranker] = []
 
-        def get_model_provider() -> BaseModelProvider:
-            if model_provider is not None:
-                return model_provider
-            return default_model_provider(index.config, settings or get_settings())
+        if index.config.embeddings_enabled:
+            if model_provider is None:
+                model_provider = default_model_provider(index.config, settings or get_settings())
+            retrievers.append(VectorRetriever(index, RetrieverConfig(), model_provider))
+            rerankers.append(CrossEncoderReRanker(engine, model_provider))
 
-        context = BuildContext(index=index, model_factory=get_model_provider)
-        return cls(
-            index=index,
-            retrievers=[config.build(context) for config in retrievers],
-            fuser=fuser,
-            rerankers=[config.build(context) for config in rerankers],
-        )
+        return cls(index, retrievers, default_fuser(), rerankers)
 
     async def search(self, *, query: str, limit: int, where: dict | None = None):
         assert limit > 0, "`limit` has to be >0"
@@ -124,7 +105,6 @@ class Sherloque:
 
 
 __all__ = [
-    "BuildContext",
     "EmbeddingConfig",
     "IndexConfig",
     "PostgresIndex",
