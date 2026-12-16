@@ -17,6 +17,17 @@ class RetrieverConfig:
         validate_weight(self.weight)
 
 
+@dataclass(frozen=True)
+class RetrievalResult:
+    """One retriever's documents in their original order and its fusion weight."""
+
+    documents: list[Document]
+    weight: float = 1.0
+
+    def __post_init__(self) -> None:
+        validate_weight(self.weight)
+
+
 class BaseRetriever(ABC):
     config: RetrieverConfig
 
@@ -28,5 +39,6 @@ class BaseRetriever(ABC):
 
 __all__ = [
     "BaseRetriever",
+    "RetrievalResult",
     "RetrieverConfig",
 ]

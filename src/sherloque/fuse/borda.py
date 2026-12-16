@@ -1,8 +1,7 @@
 from collections import defaultdict
 
 from sherloque.document import Document
-
-from .base import Ranking
+from sherloque.retrieve import RetrievalResult
 
 
 class BordaCountFusion:
@@ -11,15 +10,15 @@ class BordaCountFusion:
     Missing documents receive zero points. Longer lists award more points.
     """
 
-    def fuse(self, rankings: list[Ranking]) -> list[Document]:
+    def fuse(self, results: list[RetrievalResult]) -> list[Document]:
         scores: dict[str, float] = defaultdict(float)
         docs: dict[str, Document] = {}
-        for ranking in rankings:
-            if ranking.weight == 0:
+        for result in results:
+            if result.weight == 0:
                 continue
-            size = len(ranking.documents)
-            for position, doc in enumerate(ranking.documents):
-                scores[doc.id] += ranking.weight * (size - position)
+            size = len(result.documents)
+            for position, doc in enumerate(result.documents):
+                scores[doc.id] += result.weight * (size - position)
                 docs[doc.id] = doc
 
         return [

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sherloque import IndexConfig, Sherloque
 from sherloque.config import Settings
 from sherloque.document import Document
-from sherloque.fuse import BordaCountFusion, Ranking, ReciprocalRankFusion
+from sherloque.fuse import BordaCountFusion, ReciprocalRankFusion
 from sherloque.metadata_filtering import (
     InvalidMetadataFilterError,
     parse_metadata_filter,
@@ -14,6 +14,7 @@ from sherloque.retrieve import (
     BaseRetriever,
     BM25Retriever,
     BM25RetrieverConfig,
+    RetrievalResult,
     RetrieverConfig,
     TFIDFRetriever,
     VectorRetriever,
@@ -136,7 +137,7 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(candidates[0].score, 2 / 62 + 3 / 61)
         self.assertEqual(results, [first])
 
-    async def test_custom_fuser_receives_only_enabled_rankings(self) -> None:
+    async def test_custom_fuser_only_receives_results_from_enabled_retrievers(self) -> None:
         doc = Document(id="doc", text="Title")
         index = MagicMock(retrieve_tfidf=AsyncMock(return_value=[doc]))
         tfidf = TFIDFRetriever(index, RetrieverConfig(weight=2))
@@ -153,7 +154,7 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         results = await search.search(query="query", limit=1)
 
         disabled.retrieve.assert_not_awaited()
-        fuser.fuse.assert_called_once_with([Ranking([doc], weight=2)])
+        fuser.fuse.assert_called_once_with([RetrievalResult([doc], weight=2)])
         self.assertEqual(results, [doc])
 
     def test_configs_share_weight_and_candidate_count(self) -> None:
@@ -295,7 +296,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider.embed.assert_not_awaited()
         search.index.retrieve_vector.assert_not_awaited()
 
-    async def test_raw_rankings_can_be_fused_twice_without_repeating_retrieval(self):
+    async def test_raw_results_can_be_fused_twice_without_repeating_retrieval(self):
         fuser = MagicMock()
         provider = MagicMock(rerank=AsyncMock())
         search = Sherloque(
@@ -317,11 +318,11 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         ])
 
         where = {"lang": "en"}
-        rankings = await search.retrieve_rankings(query="query", where=where)
+        results = await search.retrieve_raw(query="query", where=where)
 
-        self.assertEqual(ReciprocalRankFusion().fuse(rankings)[0].id, "c")
-        self.assertEqual(BordaCountFusion().fuse(rankings)[0].id, "a")
-        bm25, tfidf = rankings
+        self.assertEqual(ReciprocalRankFusion().fuse(results)[0].id, "c")
+        self.assertEqual(BordaCountFusion().fuse(results)[0].id, "a")
+        bm25, tfidf = results
         self.assertEqual(bm25.weight, 2)
         self.assertEqual(tfidf.weight, 1)
         self.assertEqual([(d.id, d.score) for d in bm25.documents], [("a", 5.0), ("c", 3.0)])
@@ -358,9 +359,9 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
 
         fuser.fuse.assert_called_once_with(
             [
-                Ranking([first], 3),
-                Ranking([second, first], 2),
-                Ranking([second], 1),
+                RetrievalResult([first], 3),
+                RetrievalResult([second, first], 2),
+                RetrievalResult([second], 1),
             ]
         )
         self.assertEqual(results, [second, first])

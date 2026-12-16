@@ -1,22 +1,10 @@
-from dataclasses import dataclass
 from typing import Protocol
 
 from sherloque.document import Document
-from sherloque.utils import validate_weight
-
-
-@dataclass(frozen=True)
-class Ranking:
-    """One retriever's results, best first, and their fusion weight."""
-
-    documents: list[Document]
-    weight: float = 1.0
-
-    def __post_init__(self) -> None:
-        validate_weight(self.weight)
+from sherloque.retrieve import RetrievalResult
 
 
 class FusionStrategy(Protocol):
-    def fuse(self, rankings: list[Ranking]) -> list[Document]:
-        """Combine rankings into one ordered list of unique documents."""
+    def fuse(self, results: list[RetrievalResult]) -> list[Document]:
+        """Combine retriever results into one ordered list of unique documents."""
         ...

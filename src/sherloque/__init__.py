@@ -4,7 +4,7 @@ from sherloque.document import Document
 
 from .config import Settings, get_async_engine, get_settings
 from .crawler import *
-from .fuse import FusionStrategy, Ranking, ReciprocalRankFusion
+from .fuse import FusionStrategy, ReciprocalRankFusion
 from .index import EmbeddingConfig, IndexConfig, PostgresIndex
 from .metadata_filtering import parse_metadata_filter
 from .model_providers import BaseModelProvider, OpenRouterModelProvider
@@ -13,6 +13,7 @@ from .retrieve import (
     BaseRetriever,
     BM25Retriever,
     BM25RetrieverConfig,
+    RetrievalResult,
     RetrieverConfig,
     VectorRetriever,
 )
@@ -100,26 +101,26 @@ class Sherloque:
         self, *, query: str, where: dict | None = None
     ) -> list[Document]:
         """Return the fused results before reranking and the final result limit."""
-        rankings = await self.retrieve_rankings(query=query, where=where)
-        return self.fuser.fuse(rankings)
+        results = await self.retrieve_raw(query=query, where=where)
+        return self.fuser.fuse(results)
 
-    async def retrieve_rankings(
+    async def retrieve_raw(
         self, *, query: str, where: dict | None = None
-    ) -> list[Ranking]:
-        """Return one raw ranking per enabled retriever in configured order.
+    ) -> list[RetrievalResult]:
+        """Return one result per enabled retriever, in configured order, before fusion.
 
-        Each ranking preserves the retriever's scores and can be reused across
-        fusion strategies without repeating retrieval.
+        Each result keeps its retriever's document order, scores, and fusion weight.
+        The same document can appear in multiple results.
         """
         parsed_where = parse_metadata_filter(where) if where else None
-        rankings = []
+        results = []
         for retriever in self.retrievers:
             weight = retriever.config.weight
             if weight == 0:
                 continue
             documents = await retriever.retrieve(query=query, where=parsed_where)
-            rankings.append(Ranking(documents, weight))
-        return rankings
+            results.append(RetrievalResult(documents, weight))
+        return results
 
 
 __all__ = [

@@ -1,7 +1,8 @@
 import unittest
 
 from sherloque.document import Document
-from sherloque.fuse import Ranking, ReciprocalRankFusion
+from sherloque.fuse import ReciprocalRankFusion
+from sherloque.retrieve import RetrievalResult
 
 
 class ReciprocalRankFusionTests(unittest.TestCase):
@@ -18,7 +19,9 @@ class ReciprocalRankFusionTests(unittest.TestCase):
             Document(id="three", title="Three", text="Third document", score=0.7),
         ]
 
-        results = ReciprocalRankFusion().fuse([Ranking(first), Ranking(second)])
+        results = ReciprocalRankFusion().fuse(
+            [RetrievalResult(first), RetrievalResult(second)]
+        )
 
         self.assertEqual([result.id for result in results], ["two", "one", "three"])
         self.assertAlmostEqual(results[0].score, 1 / 62 + 1 / 61)
@@ -35,7 +38,7 @@ class ReciprocalRankFusionTests(unittest.TestCase):
             Document(id="two", text="Zero scored document", score=0.0),
         ]
 
-        results = ReciprocalRankFusion().fuse([Ranking(documents)])
+        results = ReciprocalRankFusion().fuse([RetrievalResult(documents)])
 
         self.assertEqual([result.id for result in results], ["one", "two"])
         self.assertAlmostEqual(results[0].score, 1 / 61)
@@ -46,14 +49,17 @@ class ReciprocalRankFusionTests(unittest.TestCase):
     def test_empty_rankings_return_no_results(self) -> None:
         fusion = ReciprocalRankFusion()
         self.assertEqual(fusion.fuse([]), [])
-        self.assertEqual(fusion.fuse([Ranking([]), Ranking([])]), [])
+        self.assertEqual(fusion.fuse([RetrievalResult([]), RetrievalResult([])]), [])
 
     def test_weights_change_order_and_scale_each_rank_contribution(self) -> None:
         one = Document(id="one", text="First", score=100)
         two = Document(id="two", text="Second", score=0.1)
-        rankings = [Ranking([one, two], weight=1), Ranking([two, one], weight=3)]
+        raw = [
+            RetrievalResult([one, two], weight=1),
+            RetrievalResult([two, one], weight=3),
+        ]
 
-        results = ReciprocalRankFusion(k=10).fuse(rankings)
+        results = ReciprocalRankFusion(k=10).fuse(raw)
 
         self.assertEqual([doc.id for doc in results], ["two", "one"])
         self.assertAlmostEqual(results[0].score, 1 / 12 + 3 / 11)
@@ -62,8 +68,8 @@ class ReciprocalRankFusionTests(unittest.TestCase):
         self.assertEqual(two.score, 0.1)
 
     def test_zero_weight_excludes_documents_and_metadata(self) -> None:
-        enabled = Ranking([Document(id="one", text="First")])
-        disabled = Ranking(
+        enabled = RetrievalResult([Document(id="one", text="First")])
+        disabled = RetrievalResult(
             [Document(id="one", text="Other"), Document(id="two", text="Second")],
             weight=0,
         )
@@ -74,6 +80,6 @@ class ReciprocalRankFusionTests(unittest.TestCase):
     def test_rejects_invalid_weights_and_negative_k(self) -> None:
         for weight in (-1, float("nan"), float("inf")):
             with self.subTest(weight=weight), self.assertRaises(ValueError):
-                Ranking([], weight=weight)
+                RetrievalResult([], weight=weight)
         with self.assertRaises(ValueError):
             ReciprocalRankFusion(k=-1)

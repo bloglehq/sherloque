@@ -78,7 +78,7 @@ load_dotenv(SRC_DIR / ".env")
 
 from sherloque.config import get_async_engine, get_settings  # noqa: E402
 from sherloque.crawler.base import CrawlerBase  # noqa: E402
-from sherloque.fuse import Ranking, ReciprocalRankFusion  # noqa: E402
+from sherloque.fuse import ReciprocalRankFusion  # noqa: E402
 from sherloque.index import PostgresIndex  # noqa: E402
 from sherloque.model_providers import (  # noqa: E402
     BaseModelProvider,
@@ -89,6 +89,7 @@ from sherloque.rank import CrossEncoderReRanker  # noqa: E402
 from sherloque.retrieve import (  # noqa: E402
     BM25Retriever,
     BM25RetrieverConfig,
+    RetrievalResult,
     RetrieverConfig,
     VectorRetriever,
 )
@@ -426,7 +427,9 @@ async def run_all_modes(
             # RRF only uses rank order, so feed the raw retriever lists (both
             # best-first by score desc) straight in.
             started = time.perf_counter()
-            fused = fusion.fuse([Ranking(bm25_results), Ranking(vector_results)])
+            fused = fusion.fuse(
+                [RetrievalResult(bm25_results), RetrievalResult(vector_results)]
+            )
             fusion_elapsed = time.perf_counter() - started
 
             # The configured top_k is the candidate-pool depth for the
