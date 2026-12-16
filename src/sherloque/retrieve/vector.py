@@ -1,11 +1,9 @@
-from dataclasses import dataclass
-
 from sherloque.document import Document
 from sherloque.index import PostgresIndex
 from sherloque.metadata_filtering import MetadataFilterTreeNode
 from sherloque.model_providers import BaseModelProvider
 
-from .base import BaseRetriever
+from .base import BaseRetriever, RetrieverConfig
 
 # Qwen3-Embedding is asymmetric via INSTRUCTIONS (not nomic-style prefixes):
 # documents are embedded raw, queries are wrapped as
@@ -15,16 +13,11 @@ QWEN3_QUERY_TASK = (
 )
 
 
-@dataclass
-class VectorRetrieverConfig:
-    top_k: int = 10
-
-
 class VectorRetriever(BaseRetriever):
     def __init__(
         self,
         index: PostgresIndex,
-        config: VectorRetrieverConfig,
+        config: RetrieverConfig,
         model_client: BaseModelProvider,
     ):
         self.embedding = index.config.require_embedding()
@@ -54,7 +47,4 @@ class VectorRetriever(BaseRetriever):
         )
 
 
-__all__ = [
-    "VectorRetriever",
-    "VectorRetrieverConfig",
-]
+__all__ = ["VectorRetriever"]

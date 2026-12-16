@@ -6,14 +6,13 @@ from sherloque.document import Document
 from sherloque.index import PostgresIndex
 from sherloque.metadata_filtering import MetadataFilterTreeNode
 
-from .base import BaseRetriever
+from .base import BaseRetriever, RetrieverConfig
 
 
-@dataclass
-class BM25RetrieverConfig:
+@dataclass(kw_only=True)
+class BM25RetrieverConfig(RetrieverConfig):
     k1: float = 1.5
     b: float = 0.75
-    top_k: int = 10
 
 
 class BM25Retriever(BaseRetriever):

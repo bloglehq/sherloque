@@ -6,11 +6,8 @@ from sqlalchemy import text
 
 from sherloque.document import Document
 from sherloque.index import EmbeddingConfig, IndexConfig, PostgresIndex
-from sherloque.retrieve.vector import (
-    QWEN3_QUERY_TASK,
-    VectorRetriever,
-    VectorRetrieverConfig,
-)
+from sherloque.retrieve import RetrieverConfig, VectorRetriever
+from sherloque.retrieve.vector import QWEN3_QUERY_TASK
 from tests.database import EMBED_DIM, HYBRID, DatabaseTestCase
 
 
@@ -19,7 +16,7 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         model = AsyncMock()
         with self.assertRaisesRegex(ValueError, "embeddings enabled"):
             VectorRetriever(
-                MagicMock(config=IndexConfig()), VectorRetrieverConfig(), model
+                MagicMock(config=IndexConfig()), RetrieverConfig(), model
             )
         model.embed.assert_not_awaited()
 
@@ -30,7 +27,7 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         index = AsyncMock(config=config)
         model = AsyncMock()
         model.embed.return_value = [[1, 0]]
-        await VectorRetriever(index, VectorRetrieverConfig(), model).retrieve(
+        await VectorRetriever(index, RetrieverConfig(), model).retrieve(
             query="raw"
         )
         model.embed.assert_awaited_once_with(
@@ -45,7 +42,7 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         model.embed = AsyncMock(return_value=[[1.0] + [0.0] * (EMBED_DIM - 1)])
         retriever = VectorRetriever(
             index,
-            VectorRetrieverConfig(),
+            RetrieverConfig(),
             model,
         )
 
@@ -67,7 +64,7 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         index.retrieve_vector = AsyncMock(return_value=[])
         model = MagicMock()
         model.embed = AsyncMock(return_value=[[1.0] * EMBED_DIM])
-        retriever = VectorRetriever(index, VectorRetrieverConfig(), model)
+        retriever = VectorRetriever(index, RetrieverConfig(), model)
 
         self.assertEqual(await retriever.retrieve(query="anything", top_k=0), [])
 
@@ -91,7 +88,7 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         index.retrieve_vector = AsyncMock(return_value=documents)
         model = MagicMock()
         model.embed = AsyncMock(return_value=[[1.0] + [0.0] * (EMBED_DIM - 1)])
-        retriever = VectorRetriever(index, VectorRetrieverConfig(), model)
+        retriever = VectorRetriever(index, RetrieverConfig(), model)
 
         results = await retriever.retrieve(query="anything")
 
@@ -127,7 +124,7 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
         model.embed = AsyncMock(return_value=[self.query_vector])
         retriever = VectorRetriever(
             self.index,
-            VectorRetrieverConfig(),
+            RetrieverConfig(),
             model,
         )
 
@@ -162,7 +159,7 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
             )
         model = MagicMock()
         model.embed = AsyncMock(return_value=[self.query_vector])
-        retriever = VectorRetriever(self.index, VectorRetrieverConfig(), model)
+        retriever = VectorRetriever(self.index, RetrieverConfig(), model)
 
         results = await retriever.retrieve(query="anything", top_k=4)
 
@@ -178,7 +175,7 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
             )
         model = MagicMock()
         model.embed = AsyncMock(return_value=[self.query_vector])
-        retriever = VectorRetriever(self.index, VectorRetrieverConfig(), model)
+        retriever = VectorRetriever(self.index, RetrieverConfig(), model)
 
         results = await retriever.retrieve(query="anything")
 

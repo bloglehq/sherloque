@@ -1,3 +1,5 @@
+from math import isfinite
+
 from nltk import word_tokenize, WordNetLemmatizer
 
 ALLOWED_TABLE_FIELDS = {
@@ -19,7 +21,13 @@ def preprocess_text(text: str) -> list[str]:
     ]
 
 
+def validate_weight(weight: float) -> None:
+    if not isfinite(weight) or weight < 0:
+        raise ValueError("Retriever weights must be finite and non-negative")
+
+
 __all__ = [
     "preprocess_text",
+    "validate_weight",
     "ALLOWED_TABLE_FIELDS",
 ]

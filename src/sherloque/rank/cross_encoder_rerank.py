@@ -3,8 +3,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sherloque.document import Document
 from sherloque.model_providers import BaseModelProvider
 
+from .base import BaseReranker
 
-class CrossEncoderReRanker:
+
+class CrossEncoderReRanker(BaseReranker):
     def __init__(self, engine: AsyncEngine, model_client: BaseModelProvider):
         self.engine = engine
         self.model_client = model_client
@@ -24,6 +26,4 @@ class CrossEncoderReRanker:
         ]
 
 
-__all__ = [
-    "CrossEncoderReRanker",
-]
+__all__ = ["CrossEncoderReRanker"]

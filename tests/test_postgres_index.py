@@ -10,9 +10,10 @@ from sqlalchemy.schema import DropSchema
 
 from sherloque.config import get_settings
 from sherloque.document import Document
+from sherloque.fuse import ReciprocalRankFusion
 from sherloque.index import EmbeddingConfig, IndexConfig, PostgresIndex
 from sherloque.metadata_filtering import parse_metadata_filter
-from sherloque.retrieve import reciprocal_rank_fusion
+from sherloque.retrieve import RetrievalResult
 from tests.database import EMBED_DIM, HYBRID
 
 
@@ -181,7 +182,9 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             repeated_dense = await index.retrieve_vector(query_vector, 10)
             self.assertEqual(repeated_lexical[0].id, lexical[0].id)
             self.assertEqual(repeated_dense[0].id, dense[0].id)
-            fused = reciprocal_rank_fusion([lexical, tfidf, dense])
+            fused = ReciprocalRankFusion().fuse(
+                [RetrievalResult(rows) for rows in (lexical, tfidf, dense)]
+            )
             self.assertEqual(len(fused), 1)
             self.assertAlmostEqual(fused[0].score, 3 / 61)
             self.assertEqual(await index.retrieve_bm25([], 1.5, 0.75, 10), [])

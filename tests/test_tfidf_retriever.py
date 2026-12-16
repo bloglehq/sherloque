@@ -5,15 +5,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 from sqlalchemy.exc import DBAPIError
 
+from sherloque import Sherloque
 from sherloque.document import Document
+from sherloque.fuse import ReciprocalRankFusion
 from sherloque.index import PostgresIndex
 from sherloque.metadata_filtering import parse_metadata_filter
-from sherloque.query_engine import QueryEngine
 from sherloque.retrieve import (
     BM25Retriever,
     BM25RetrieverConfig,
+    RetrieverConfig,
     TFIDFRetriever,
-    TFIDFRetrieverConfig,
 )
 from tests.database import DatabaseTestCase
 
@@ -23,7 +24,7 @@ class TFIDFRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         index = MagicMock(spec=PostgresIndex)
         document = Document(id="banana", text="banana recipe", score=0.8)
         index.retrieve_tfidf = AsyncMock(return_value=[document])
-        retriever = TFIDFRetriever(index, TFIDFRetrieverConfig(top_k=4))
+        retriever = TFIDFRetriever(index, RetrieverConfig(top_k=4))
 
         results = await retriever.retrieve(query="BANANA recipes, banana!")
 
@@ -35,7 +36,7 @@ class TFIDFRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
     async def test_preserves_zero_limit_override(self) -> None:
         index = MagicMock(spec=PostgresIndex)
         index.retrieve_tfidf = AsyncMock(return_value=[])
-        retriever = TFIDFRetriever(index, TFIDFRetrieverConfig(top_k=4))
+        retriever = TFIDFRetriever(index, RetrieverConfig(top_k=4))
 
         self.assertEqual(await retriever.retrieve(query="banana", top_k=0), [])
 
@@ -96,7 +97,7 @@ class TFIDFRetrieverTests(DatabaseTestCase):
                     doc_id=self.doc_ids[-1], token_id=zero_token_id, tf=0
                 )
             )
-        self.retriever = TFIDFRetriever(self.index, TFIDFRetrieverConfig())
+        self.retriever = TFIDFRetriever(self.index, RetrieverConfig())
 
     async def test_new_document_changes_existing_scores(self) -> None:
         before = await self.retriever.retrieve(query="banana")
@@ -215,11 +216,37 @@ class TFIDFRetrieverTests(DatabaseTestCase):
             common_idf / math.hypot(2 * math.log(6 / 3.5), math.log(6 / 2.5), common_idf),
         )
 
+    async def test_retriever_weights_change_the_fused_order(self) -> None:
+        for bm25_weight, tfidf_weight, expected in [
+            (3, 1, "Banana heavy"),
+            (1, 3, "Apple heavy"),
+        ]:
+            with self.subTest(bm25_weight=bm25_weight):
+                search = Sherloque(
+                    index=self.index,
+                    retrievers=[
+                        BM25Retriever(self.index, BM25RetrieverConfig(weight=bm25_weight)),
+                        TFIDFRetriever(self.index, RetrieverConfig(weight=tfidf_weight)),
+                    ],
+                    fuser=ReciprocalRankFusion(),
+                    rerankers=[],
+                )
+
+                results = await search.search(query="apple apple apple banana", limit=3)
+
+                self.assertEqual(results[0].title, expected)
+                self.assertAlmostEqual(results[0].score, 3 / 61 + 1 / 62)
+
     async def test_fuses_with_bm25_without_duplicate_documents(self) -> None:
         bm25 = BM25Retriever(self.index, BM25RetrieverConfig())
-        engine = QueryEngine([bm25, self.retriever], [])
+        search = Sherloque(
+            index=self.index,
+            retrievers=[bm25, self.retriever],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[],
+        )
 
-        results = await engine.search(query="banana")
+        results = await search.search(query="banana", limit=10)
         tfidf_results = await self.retriever.retrieve(query="banana")
 
         self.assertEqual(len(results), 2)
