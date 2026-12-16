@@ -135,9 +135,7 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         results = await search.search(query="query", limit=1)
 
         disabled.retrieve.assert_not_awaited()
-        fuser.fuse.assert_called_once_with(
-            [Ranking([doc], weight=2, source="TFIDFRetriever")]
-        )
+        fuser.fuse.assert_called_once_with([Ranking([doc], weight=2)])
         self.assertEqual(results, [doc])
 
     def test_configs_share_weight_and_candidate_count(self) -> None:
@@ -286,8 +284,8 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ReciprocalRankFusion().fuse(rankings)[0].id, "c")
         self.assertEqual(BordaCountFusion().fuse(rankings)[0].id, "a")
         bm25, tfidf = rankings
-        self.assertEqual((bm25.source, bm25.weight), ("BM25Retriever", 2))
-        self.assertEqual((tfidf.source, tfidf.weight), ("TFIDFRetriever", 1))
+        self.assertEqual(bm25.weight, 2)
+        self.assertEqual(tfidf.weight, 1)
         self.assertEqual([(d.id, d.score) for d in bm25.documents], [("a", 5.0), ("c", 3.0)])
         self.assertEqual([(d.id, d.score) for d in tfidf.documents], [("b", 0.9), ("c", 0.5)])
         for retrieve in (search.index.retrieve_bm25, search.index.retrieve_tfidf):
@@ -322,9 +320,9 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
 
         fuser.fuse.assert_called_once_with(
             [
-                Ranking([first], 3, source="BM25Retriever"),
-                Ranking([second, first], 2, source="TFIDFRetriever"),
-                Ranking([second], 1, source="VectorRetriever"),
+                Ranking([first], 3),
+                Ranking([second, first], 2),
+                Ranking([second], 1),
             ]
         )
         self.assertEqual(results, [second, first])

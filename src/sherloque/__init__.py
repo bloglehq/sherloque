@@ -4,11 +4,10 @@ from sherloque.document import Document
 
 from .config import Settings, get_async_engine, get_settings
 from .crawler import *
-from .defaults import default_fuser, default_model_provider
-from .fuse import FusionStrategy, Ranking
+from .fuse import FusionStrategy, Ranking, ReciprocalRankFusion
 from .index import EmbeddingConfig, IndexConfig, PostgresIndex
 from .metadata_filtering import parse_metadata_filter
-from .model_providers import BaseModelProvider
+from .model_providers import BaseModelProvider, OpenRouterModelProvider
 from .rank import BaseReranker, CrossEncoderReRanker
 from .retrieve import (
     BaseRetriever,
@@ -17,6 +16,19 @@ from .retrieve import (
     RetrieverConfig,
     VectorRetriever,
 )
+
+
+def default_fuser() -> FusionStrategy:
+    return ReciprocalRankFusion()
+
+
+def default_model_provider(config: IndexConfig, settings: Settings) -> BaseModelProvider:
+    embedding = config.embedding
+    return OpenRouterModelProvider(
+        api_key=settings.openrouter_api_key,
+        embed_model=embedding.model if embedding else settings.openrouter_embed_model,
+        rerank_model=settings.openrouter_rerank_model,
+    )
 
 
 class Sherloque:
@@ -100,7 +112,7 @@ class Sherloque:
             if weight == 0:
                 continue
             documents = await retriever.retrieve(query=query, where=parsed_where)
-            rankings.append(Ranking(documents, weight, source=type(retriever).__name__))
+            rankings.append(Ranking(documents, weight))
         return rankings
 
 

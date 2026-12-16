@@ -7,14 +7,10 @@ from sherloque.utils import validate_weight
 
 @dataclass(frozen=True)
 class Ranking:
-    """One retriever's results, best first, and their contribution to fusion.
-
-    Sherloque sets source to the retriever's class name.
-    """
+    """One retriever's results, best first, and their fusion weight."""
 
     documents: list[Document]
     weight: float = 1.0
-    source: str | None = None
 
     def __post_init__(self) -> None:
         validate_weight(self.weight)
