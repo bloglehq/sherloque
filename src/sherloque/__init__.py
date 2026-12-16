@@ -34,6 +34,7 @@ def default_model_provider(config: IndexConfig, settings: Settings) -> BaseModel
 class Sherloque:
     def __init__(
         self,
+        *,
         index: PostgresIndex,
         retrievers: list[BaseRetriever],
         fuser: FusionStrategy,
@@ -68,7 +69,12 @@ class Sherloque:
             retrievers.append(VectorRetriever(index, RetrieverConfig(), model_provider))
             rerankers.append(CrossEncoderReRanker(engine, model_provider))
 
-        return cls(index, retrievers, default_fuser(), rerankers)
+        return cls(
+            index=index,
+            retrievers=retrievers,
+            fuser=default_fuser(),
+            rerankers=rerankers,
+        )
 
     async def search(self, *, query: str, limit: int, where: dict | None = None):
         assert limit > 0, "`limit` has to be >0"

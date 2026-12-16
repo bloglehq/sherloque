@@ -6,7 +6,7 @@ from sherloque.metadata_filtering import MetadataFilterTreeNode
 from sherloque.utils import validate_weight
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RetrieverConfig:
     """Relative fusion weight and candidate count. A zero weight skips retrieval."""
 

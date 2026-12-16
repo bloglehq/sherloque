@@ -9,7 +9,7 @@ from sherloque.metadata_filtering import MetadataFilterTreeNode
 from .base import BaseRetriever, RetrieverConfig
 
 
-@dataclass
+@dataclass(kw_only=True)
 class BM25RetrieverConfig(RetrieverConfig):
     k1: float = 1.5
     b: float = 0.75

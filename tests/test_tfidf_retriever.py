@@ -239,7 +239,12 @@ class TFIDFRetrieverTests(DatabaseTestCase):
 
     async def test_fuses_with_bm25_without_duplicate_documents(self) -> None:
         bm25 = BM25Retriever(self.index, BM25RetrieverConfig())
-        search = Sherloque(self.index, [bm25, self.retriever], ReciprocalRankFusion(), [])
+        search = Sherloque(
+            index=self.index,
+            retrievers=[bm25, self.retriever],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[],
+        )
 
         results = await search.search(query="banana", limit=10)
         tfidf_results = await self.retriever.retrieve(query="banana")

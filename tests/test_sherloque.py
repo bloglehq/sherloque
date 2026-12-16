@@ -30,7 +30,12 @@ def make_retriever(*documents: Document, config: RetrieverConfig | None = None) 
 class SherloqueWhereTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.retrievers = [make_retriever(), make_retriever()]
-        self.sherloque = Sherloque(MagicMock(), self.retrievers, ReciprocalRankFusion(), [])
+        self.sherloque = Sherloque(
+            index=MagicMock(),
+            retrievers=self.retrievers,
+            fuser=ReciprocalRankFusion(),
+            rerankers=[],
+        )
 
     async def test_passes_the_parsed_filter_to_every_retriever(self) -> None:
         where = {"$and": [{"lang": "en"}, {"pages": {"$gt": 100}}]}
@@ -70,10 +75,10 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         reranker = MagicMock()
         reranker.rank = AsyncMock(return_value=expected)
         search = Sherloque(
-            MagicMock(),
-            [first_retriever, second_retriever],
-            ReciprocalRankFusion(),
-            [reranker],
+            index=MagicMock(),
+            retrievers=[first_retriever, second_retriever],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[reranker],
         )
 
         results = await search.search(query="query", limit=1)
@@ -96,7 +101,12 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
             Document(id="one", title="One", text="First document", score=0.9),
             Document(id="two", title="Two", text="Second document", score=0.8),
         )
-        search = Sherloque(MagicMock(), [retriever], ReciprocalRankFusion(), [])
+        search = Sherloque(
+            index=MagicMock(),
+            retrievers=[retriever],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[],
+        )
 
         results = await search.search(query="query", limit=1)
 
@@ -112,7 +122,10 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         reranker = MagicMock()
         reranker.rank = AsyncMock(return_value=[first])
         search = Sherloque(
-            MagicMock(), [bm25, tfidf, vector], ReciprocalRankFusion(), [reranker]
+            index=MagicMock(),
+            retrievers=[bm25, tfidf, vector],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[reranker],
         )
 
         results = await search.search(query="query", limit=1)
@@ -130,7 +143,12 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         disabled = make_retriever(config=RetrieverConfig(weight=0))
         fuser = MagicMock()
         fuser.fuse.return_value = [doc]
-        search = Sherloque(index, [disabled, tfidf], fuser, [])
+        search = Sherloque(
+            index=index,
+            retrievers=[disabled, tfidf],
+            fuser=fuser,
+            rerankers=[],
+        )
 
         results = await search.search(query="query", limit=1)
 
@@ -142,7 +160,13 @@ class SherloqueSearchTests(unittest.IsolatedAsyncioTestCase):
         for config in (RetrieverConfig, BM25RetrieverConfig):
             self.assertEqual(config().weight, 1)
             self.assertEqual(config().top_k, 10)
-            self.assertEqual(config(2, 20), config(weight=2, top_k=20))
+            custom = config(weight=2, top_k=20)
+            self.assertEqual((custom.weight, custom.top_k), (2, 20))
+
+    def test_retriever_configs_require_keyword_arguments(self) -> None:
+        for config in (RetrieverConfig, BM25RetrieverConfig):
+            with self.subTest(config=config), self.assertRaises(TypeError):
+                config(2, 20)
 
     def test_all_configs_reject_invalid_weights(self) -> None:
         for config in (RetrieverConfig, BM25RetrieverConfig):
@@ -216,10 +240,24 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.index = MagicMock(config=HYBRID)
 
+    def test_index_must_be_passed_by_keyword(self) -> None:
+        with self.assertRaises(TypeError):
+            Sherloque(
+                self.index,
+                retrievers=[make_retriever()],
+                fuser=ReciprocalRankFusion(),
+                rerankers=[],
+            )
+
     async def test_tfidf_can_run_alone_on_a_lexical_index(self):
         self.index.config = IndexConfig()
         tfidf = TFIDFRetriever(self.index, RetrieverConfig(top_k=20))
-        search = Sherloque(self.index, [tfidf], ReciprocalRankFusion(), [])
+        search = Sherloque(
+            index=self.index,
+            retrievers=[tfidf],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[],
+        )
         doc = Document(id="one", text="First", score=0.8)
         search.index.retrieve_bm25 = AsyncMock()
         search.index.retrieve_tfidf = AsyncMock(return_value=[doc])
@@ -357,10 +395,10 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_title_match_reranks_without_a_model_provider(self):
         search = Sherloque(
-            self.index,
-            [BM25Retriever(self.index, BM25RetrieverConfig())],
-            ReciprocalRankFusion(),
-            [TitleMatchReranker()],
+            index=self.index,
+            retrievers=[BM25Retriever(self.index, BM25RetrieverConfig())],
+            fuser=ReciprocalRankFusion(),
+            rerankers=[TitleMatchReranker()],
         )
         search.index.retrieve_bm25 = AsyncMock(return_value=[
             Document(id="a", text="Python in the body"),
@@ -376,10 +414,13 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider.rerank = AsyncMock(return_value=[(1, 0.9), (0, 0.1)])
         fuser = BordaCountFusion()
         search = Sherloque(
-            self.index,
-            [BM25Retriever(self.index, BM25RetrieverConfig())],
-            fuser,
-            [TitleMatchReranker(), CrossEncoderReRanker(self.index.engine, provider)],
+            index=self.index,
+            retrievers=[BM25Retriever(self.index, BM25RetrieverConfig())],
+            fuser=fuser,
+            rerankers=[
+                TitleMatchReranker(),
+                CrossEncoderReRanker(self.index.engine, provider),
+            ],
         )
         search.index.retrieve_bm25 = AsyncMock(return_value=[
             Document(id="a", text="First"),
