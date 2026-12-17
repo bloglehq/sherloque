@@ -10,23 +10,29 @@ from sqlalchemy.schema import DropSchema
 
 from sherloque.config import get_settings
 from sherloque.document import Document
+from sherloque.embed import EmbeddingConfig
 from sherloque.fuse import ReciprocalRankFusion
-from sherloque.index import EmbeddingConfig, IndexConfig, PostgresIndex
+from sherloque.index import IndexConfig, PostgresIndex
 from sherloque.metadata_filtering import parse_metadata_filter
 from sherloque.retrieve import RetrievalResult
 from tests.database import EMBED_DIM, HYBRID
 
 
 class PostgresIndexValidationTests(unittest.IsolatedAsyncioTestCase):
-    def test_config_is_validated_and_immutable(self):
-        for model, dim in [(" ", 2), ("custom", 0), ("custom", 2001)]:
-            with self.subTest(model=model, dim=dim), self.assertRaises(ValueError):
-                EmbeddingConfig(model=model, dim=dim, normalize=True)
-        config = IndexConfig(embedding=EmbeddingConfig(model="custom", dim=2, normalize=True))
-        with self.assertRaises(ValueError):
-            config.embedding.dim = 3
+    def test_index_config_is_immutable(self):
+        config = IndexConfig(embedding=HYBRID.embedding)
         with self.assertRaises(ValueError):
             config.embedding = None
+
+    def test_hnsw_dimension_limit(self):
+        embedding = EmbeddingConfig(model="custom", dim=2000, normalize=True)
+        self.assertEqual(IndexConfig(embedding=embedding).embedding, embedding)
+
+        oversized = EmbeddingConfig(model="custom", dim=2001, normalize=True)
+        with self.assertRaisesRegex(ValueError, "2000 dimensions"):
+            IndexConfig(embedding=oversized)
+        with self.assertRaisesRegex(ValueError, "2000 dimensions"):
+            IndexConfig.model_validate({"embedding": oversized.model_dump()})
 
     async def test_rejects_schema_names_postgres_cannot_preserve(self) -> None:
         for schema in ("", "bad\x00name", "a" * 64, "é" * 32):

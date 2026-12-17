@@ -1,16 +1,9 @@
 from sherloque.document import Document
+from sherloque.embed import Embedder
 from sherloque.index import PostgresIndex
 from sherloque.metadata_filtering import MetadataFilterTreeNode
-from sherloque.model_providers import BaseModelProvider
 
 from .base import BaseRetriever, RetrieverConfig
-
-# Qwen3-Embedding is asymmetric via INSTRUCTIONS (not nomic-style prefixes):
-# documents are embedded raw, queries are wrapped as
-#   `Instruct: {task}\nQuery: {query}`.
-QWEN3_QUERY_TASK = (
-    "Given a search query, retrieve relevant documents that answer the query"
-)
 
 
 class VectorRetriever(BaseRetriever):
@@ -18,12 +11,13 @@ class VectorRetriever(BaseRetriever):
         self,
         index: PostgresIndex,
         config: RetrieverConfig,
-        model_client: BaseModelProvider,
+        embedder: Embedder,
     ):
-        self.embedding = index.config.require_embedding()
+        if index.config.require_embedding() != embedder.config:
+            raise ValueError("Embedder configuration does not match the index")
         self.index = index
         self.config = config
-        self.model_client = model_client
+        self.embedder = embedder
 
     async def retrieve(
         self,
@@ -33,15 +27,7 @@ class VectorRetriever(BaseRetriever):
         where: MetadataFilterTreeNode | None = None,
     ) -> list[Document]:
         top_k = self.config.top_k if top_k is None else top_k
-        if "qwen3-embedding" in self.embedding.model.lower():
-            query = f"Instruct: {QWEN3_QUERY_TASK}\nQuery: {query}"
-        embeddings = await self.model_client.embed(
-            documents=[query],
-            model=self.embedding.model,
-            dimensions=self.embedding.dim,
-            normalize=self.embedding.normalize,
-        )
-        query_embedding = embeddings[0]
+        query_embedding = await self.embedder.embed_query(query)
         return await self.index.retrieve_vector(
             query_embedding=query_embedding, top_k=top_k, where=where
         )
