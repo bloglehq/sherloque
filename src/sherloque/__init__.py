@@ -4,8 +4,9 @@ from sherloque.document import Document
 
 from .config import Settings, get_async_engine, get_settings
 from .crawler import *
+from .embed import Embedder, EmbeddingConfig, QwenEmbedder
 from .fuse import FusionStrategy, ReciprocalRankFusion
-from .index import EmbeddingConfig, IndexConfig, PostgresIndex
+from .index import IndexConfig, PostgresIndex
 from .metadata_filtering import parse_metadata_filter
 from .model_providers import BaseModelProvider, OpenRouterModelProvider
 from .rank import BaseReranker, CrossEncoderReRanker
@@ -17,6 +18,10 @@ from .retrieve import (
     RetrieverConfig,
     VectorRetriever,
 )
+
+
+def default_embedder(config: EmbeddingConfig, provider: BaseModelProvider) -> Embedder:
+    return QwenEmbedder(config=config, provider=provider)
 
 
 def default_fuser() -> FusionStrategy:
@@ -56,7 +61,8 @@ class Sherloque:
     ) -> "Sherloque":
         """Open an index with BM25 and reciprocal rank fusion.
 
-        Indexes with embeddings also use vector search and cross-encoder reranking.
+        Indexes with embeddings use QwenEmbedder for vector search with the
+        index's configured model and also enable cross-encoder reranking.
         Pass components directly to Sherloque() for a custom pipeline.
         """
         engine = engine or get_async_engine()
@@ -64,10 +70,12 @@ class Sherloque:
         retrievers: list[BaseRetriever] = [BM25Retriever(index, BM25RetrieverConfig())]
         rerankers: list[BaseReranker] = []
 
-        if index.config.embeddings_enabled:
+        embedding = index.config.embedding
+        if embedding is not None:
             if model_provider is None:
                 model_provider = default_model_provider(index.config, settings or get_settings())
-            retrievers.append(VectorRetriever(index, RetrieverConfig(), model_provider))
+            embedder = default_embedder(config=embedding, provider=model_provider)
+            retrievers.append(VectorRetriever(index, RetrieverConfig(), embedder))
             rerankers.append(CrossEncoderReRanker(engine, model_provider))
 
         return cls(

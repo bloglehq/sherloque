@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sherloque import IndexConfig, Sherloque
 from sherloque.config import Settings
 from sherloque.document import Document
+from sherloque.embed import Embedder, QwenEmbedder
 from sherloque.fuse import BordaCountFusion, ReciprocalRankFusion
 from sherloque.metadata_filtering import (
     InvalidMetadataFilterError,
@@ -200,7 +201,9 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(s.fuser, ReciprocalRankFusion)
         self.assertIs(bm25.index, s.index)
         self.assertIs(vector.index, s.index)
-        self.assertIs(vector.model_client, provider)
+        self.assertIsInstance(vector.embedder, QwenEmbedder)
+        self.assertIs(vector.embedder.config, s.index.config.embedding)
+        self.assertIs(vector.embedder.provider, provider)
         (reranker,) = s.rerankers
         self.assertIsInstance(reranker, CrossEncoderReRanker)
         self.assertIs(reranker.engine, engine)
@@ -219,7 +222,7 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
             schema="docs", settings=settings, engine=MagicMock()
         )
 
-        provider = s.retrievers[1].model_client
+        provider = s.retrievers[1].embedder.provider
         self.addAsyncCleanup(provider.aclose)
         self.assertIs(s.rerankers[0].model_client, provider)
         self.assertEqual(provider.api_key, "key")
@@ -273,12 +276,12 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         search.index.retrieve_bm25.assert_not_awaited()
 
     async def test_zero_vector_weight_skips_embedding_and_vector_search(self):
-        provider = MagicMock(embed=AsyncMock())
+        embedder = MagicMock(spec=Embedder, config=HYBRID.require_embedding())
         search = Sherloque(
             index=self.index,
             retrievers=[
                 BM25Retriever(self.index, BM25RetrieverConfig(weight=2)),
-                VectorRetriever(self.index, RetrieverConfig(weight=0), provider),
+                VectorRetriever(self.index, RetrieverConfig(weight=0), embedder),
             ],
             fuser=ReciprocalRankFusion(),
             rerankers=[],
@@ -293,7 +296,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([doc.id for doc in results], ["one", "two"])
         self.assertAlmostEqual(results[0].score, 2 / 61)
         self.assertEqual(await search.retrieve(query="query"), results)
-        provider.embed.assert_not_awaited()
+        embedder.embed_query.assert_not_awaited()
         search.index.retrieve_vector.assert_not_awaited()
 
     async def test_raw_results_can_be_fused_twice_without_repeating_retrieval(self):
@@ -337,6 +340,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock()
+        embedder = QwenEmbedder(config=self.index.config.require_embedding(), provider=provider)
         fuser = MagicMock()
         first = Document(id="first", text="First")
         second = Document(id="second", text="Second")
@@ -346,7 +350,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
             retrievers=[
                 BM25Retriever(self.index, BM25RetrieverConfig(weight=3)),
                 TFIDFRetriever(self.index, RetrieverConfig(weight=2)),
-                VectorRetriever(self.index, RetrieverConfig(weight=1), provider),
+                VectorRetriever(self.index, RetrieverConfig(weight=1), embedder),
             ],
             fuser=fuser,
             rerankers=[CrossEncoderReRanker(self.index.engine, provider)],
@@ -374,11 +378,12 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock(return_value=[(2, 0.95), (0, 0.5), (1, 0.1)])
+        embedder = QwenEmbedder(config=self.index.config.require_embedding(), provider=provider)
         search = Sherloque(
             index=self.index,
             retrievers=[
                 BM25Retriever(self.index, BM25RetrieverConfig()),
-                VectorRetriever(self.index, RetrieverConfig(weight=2), provider),
+                VectorRetriever(self.index, RetrieverConfig(weight=2), embedder),
             ],
             fuser=ReciprocalRankFusion(),
             rerankers=[CrossEncoderReRanker(self.index.engine, provider)],

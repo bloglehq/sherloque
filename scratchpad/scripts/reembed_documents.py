@@ -20,7 +20,9 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from sherloque import default_embedder  # noqa: E402
 from sherloque.config import get_async_engine, get_settings  # noqa: E402
+from sherloque.embed import Embedder, EmbeddingConfig  # noqa: E402
 from sherloque.model_providers import OpenRouterModelProvider  # noqa: E402
 
 LOG = logging.getLogger("reembed_documents")
@@ -79,18 +81,13 @@ def save_checkpoint(path: Path, state: dict) -> None:
 
 
 async def embed_with_backoff(
-    provider: OpenRouterModelProvider,
+    embedder: Embedder,
     texts: list[str],
-    dimensions: int,
 ) -> list[list[float]]:
     delay = 2.0
     for attempt in range(8):
         try:
-            return await provider.embed(
-                documents=texts,
-                dimensions=dimensions,
-                normalize=True,
-            )
+            return await embedder.embed_documents(texts)
         except ValueError:
             if len(texts) == 1:
                 if attempt == 7:
@@ -104,16 +101,8 @@ async def embed_with_backoff(
                 "provider rejected batch of %d documents; splitting it",
                 len(texts),
             )
-            first = await embed_with_backoff(
-                provider,
-                texts[:midpoint],
-                dimensions,
-            )
-            second = await embed_with_backoff(
-                provider,
-                texts[midpoint:],
-                dimensions,
-            )
+            first = await embed_with_backoff(embedder, texts[:midpoint])
+            second = await embed_with_backoff(embedder, texts[midpoint:])
             return first + second
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code not in {429, 500, 502, 503, 529}:
@@ -148,12 +137,14 @@ async def async_main(args: argparse.Namespace) -> None:
         raise ValueError("OPENROUTER_API_KEY is not configured")
 
     checkpoint = Path(args.checkpoint)
+    config = EmbeddingConfig(model=args.model, dim=args.dimensions, normalize=True)
     engine = get_async_engine()
     provider = OpenRouterModelProvider(
         api_key=settings.openrouter_api_key,
-        embed_model=args.model,
+        embed_model=config.model,
         rerank_model=settings.openrouter_rerank_model,
     )
+    embedder = default_embedder(config=config, provider=provider)
     try:
         async with engine.connect() as connection:
             corpus = (
@@ -196,11 +187,7 @@ async def async_main(args: argparse.Namespace) -> None:
             if not rows:
                 break
 
-            vectors = await embed_with_backoff(
-                provider,
-                [row.full_text or "" for row in rows],
-                args.dimensions,
-            )
+            vectors = await embed_with_backoff(embedder, [row.full_text or "" for row in rows])
             async with engine.begin() as connection:
                 for row, embedding in zip(rows, vectors):
                     await connection.execute(

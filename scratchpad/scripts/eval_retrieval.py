@@ -23,11 +23,8 @@ Design decisions (called out because they bit us before):
   Map stored document IDs to the original BEIR IDs in document.url once
   and translate results from all four retrieval modes before scoring them.
 
-* qwen3-embedding is ASYMMETRIC via INSTRUCTIONS, not prefixes. Documents were
-  embedded raw (no prefix); queries must be wrapped as
-  `Instruct: {task}\nQuery: {query}`. VectorRetriever.retrieve() now applies
-  that wrapper internally, so we hand it the RAW query (same as BM25) -- no
-  prefixing here. (The old nomic `search_query: ` prefix is gone.)
+* Both retrievers accept the original query. QwenEmbedder adds
+  Qwen3's retrieval instruction. Document embeddings use the plain text.
 
 * Vector score direction. VectorRetriever now returns `score` = cosine
   *similarity* (`1 - (embedding <=> qvec)`, higher is better) and orders results
@@ -76,6 +73,7 @@ if str(SRC_DIR) not in sys.path:
 # embedding client is configured regardless of import order.
 load_dotenv(SRC_DIR / ".env")
 
+from sherloque import default_embedder  # noqa: E402
 from sherloque.config import get_async_engine, get_settings  # noqa: E402
 from sherloque.crawler.base import CrawlerBase  # noqa: E402
 from sherloque.fuse import ReciprocalRankFusion  # noqa: E402
@@ -359,14 +357,12 @@ async def run_all_modes(
             await connection.execute(text("SELECT current_schema()"))
         ).scalar_one()
     index = await PostgresIndex.open(engine, schema)
-    if embedding_model.embed_model != index.config.require_embedding().model:
+    embedding = index.config.require_embedding()
+    if embedding_model.embed_model != embedding.model:
         raise ValueError("Evaluation model must match the index embedding model")
     bm25 = BM25Retriever(index, BM25RetrieverConfig(k1=k1, b=b, top_k=top_k))
-    vector = VectorRetriever(
-        index,
-        RetrieverConfig(top_k=top_k),
-        embedding_model,
-    )
+    embedder = default_embedder(config=embedding, provider=embedding_model)
+    vector = VectorRetriever(index, RetrieverConfig(top_k=top_k), embedder)
     fusion = ReciprocalRankFusion(k=rrf_k)
     reranker = CrossEncoderReRanker(engine, rerank_model)
 
@@ -412,8 +408,6 @@ async def run_all_modes(
         if qid in runs["bm25"]:
             return
         async with sem:
-            # Both get the raw query; VectorRetriever applies the qwen3
-            # `Instruct: ...\nQuery: ...` wrapper internally.
             started = time.perf_counter()
             bm25_results = await bm25.retrieve(query=qtext, top_k=top_k)
             bm25_elapsed = time.perf_counter() - started
