@@ -1,0 +1,51 @@
+[project]
+site_name = "Sherloque"
+site_url = "https://docs.sherloque.xyz/"
+site_description = "Index and search English documents with Python and PostgreSQL."
+docs_dir = "docs/site"
+repo_url = "https://github.com/bloglehq/sherloque"
+repo_name = "bloglehq/sherloque"
+nav = [
+  { "Get started" = [
+    { "Introduction" = "index.md" },
+    { "Quickstart" = "quickstart.md" },
+  ] },
+  { "Guides" = [
+    { "Index and update documents" = "guides/indexing.md" },
+    { "Filter by metadata" = "guides/metadata-filters.md" },
+    { "Inspect search results" = "guides/results.md" },
+    { "Query a hybrid index" = "guides/hybrid-search.md" },
+  ] },
+  { "Reference" = [
+    { "Python API" = "reference/api.md" },
+    { "Configuration" = "reference/configuration.md" },
+  ] },
+]
+
+[project.theme]
+logo = "logo.svg"
+favicon = "logo.svg"
+language = "en"
+features = ["content.code.copy", "navigation.sections", "navigation.footer", "navigation.top", "search.highlight"]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "blue"
+accent = "blue"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "red"
+accent = "red"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+admonition = {}
+toc.permalink = true
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.snippets.check_paths = true
