@@ -6,7 +6,8 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from sherloque.config import get_settings
-from sherloque.index import EmbeddingConfig, IndexConfig, PostgresIndex
+from sherloque.embed import EmbeddingConfig
+from sherloque.index import IndexConfig, PostgresIndex
 
 EMBED_DIM = 768
 HYBRID = IndexConfig(

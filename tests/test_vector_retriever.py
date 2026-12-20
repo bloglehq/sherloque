@@ -5,20 +5,34 @@ from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy import text
 
 from sherloque.document import Document
-from sherloque.index import EmbeddingConfig, IndexConfig, PostgresIndex
+from sherloque.embed import Embedder, EmbeddingConfig, QwenEmbedder
+from sherloque.index import IndexConfig, PostgresIndex
 from sherloque.retrieve import RetrieverConfig, VectorRetriever
-from sherloque.retrieve.vector import QWEN3_QUERY_TASK
 from tests.database import EMBED_DIM, HYBRID, DatabaseTestCase
 
 
 class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
-    async def test_lexical_index_rejected_before_embedding(self):
-        model = AsyncMock()
+    def setUp(self) -> None:
+        self.index = MagicMock(spec=PostgresIndex, config=HYBRID)
+        self.embedder = MagicMock(spec=Embedder, config=HYBRID.require_embedding())
+        self.vector = [1.0] + [0.0] * (EMBED_DIM - 1)
+        self.embedder.embed_query.return_value = self.vector
+
+    def test_lexical_index_rejected_before_embedding(self):
+        self.index.config = IndexConfig()
         with self.assertRaisesRegex(ValueError, "embeddings enabled"):
-            VectorRetriever(
-                MagicMock(config=IndexConfig()), RetrieverConfig(), model
-            )
-        model.embed.assert_not_awaited()
+            VectorRetriever(self.index, RetrieverConfig(), self.embedder)
+        self.embedder.embed_query.assert_not_awaited()
+
+    def test_rejects_incompatible_embedder_before_embedding(self):
+        for field, value in (("model", "other"), ("dim", 2), ("normalize", False)):
+            with self.subTest(field=field):
+                self.embedder.config = HYBRID.require_embedding().model_copy(
+                    update={field: value}
+                )
+                with self.assertRaisesRegex(ValueError, "does not match the index"):
+                    VectorRetriever(self.index, RetrieverConfig(), self.embedder)
+        self.embedder.embed_query.assert_not_awaited()
 
     async def test_uses_custom_index_settings(self):
         config = IndexConfig(
@@ -27,52 +41,31 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         index = AsyncMock(config=config)
         model = AsyncMock()
         model.embed.return_value = [[1, 0]]
-        await VectorRetriever(index, RetrieverConfig(), model).retrieve(
-            query="raw"
-        )
+        embedder = Embedder(config=config.require_embedding(), provider=model)
+        await VectorRetriever(index, RetrieverConfig(), embedder).retrieve(query="raw")
         model.embed.assert_awaited_once_with(
             documents=["raw"], model="custom", dimensions=2, normalize=False
         )
 
-    async def test_requests_a_normalized_qwen_query_embedding(self) -> None:
-        index = MagicMock(spec=PostgresIndex)
-        index.config = HYBRID
-        index.retrieve_vector = AsyncMock(return_value=[])
-        model = MagicMock()
-        model.embed = AsyncMock(return_value=[[1.0] + [0.0] * (EMBED_DIM - 1)])
-        retriever = VectorRetriever(
-            index,
-            RetrieverConfig(),
-            model,
-        )
+    async def test_passes_the_original_query_to_the_embedder(self) -> None:
+        retriever = VectorRetriever(self.index, RetrieverConfig(), self.embedder)
 
         await retriever.retrieve(query="banana bread")
 
-        model.embed.assert_awaited_once_with(
-            documents=[f"Instruct: {QWEN3_QUERY_TASK}\nQuery: banana bread"],
-            model=HYBRID.embedding.model,
-            dimensions=EMBED_DIM,
-            normalize=True,
-        )
-        index.retrieve_vector.assert_awaited_once_with(
-            query_embedding=[1.0] + [0.0] * (EMBED_DIM - 1), top_k=10, where=None
+        self.embedder.embed_query.assert_awaited_once_with("banana bread")
+        self.index.retrieve_vector.assert_awaited_once_with(
+            query_embedding=self.vector, top_k=10, where=None
         )
 
     async def test_preserves_zero_limit_override(self) -> None:
-        index = MagicMock(spec=PostgresIndex)
-        index.config = HYBRID
-        index.retrieve_vector = AsyncMock(return_value=[])
-        model = MagicMock()
-        model.embed = AsyncMock(return_value=[[1.0] * EMBED_DIM])
-        retriever = VectorRetriever(index, RetrieverConfig(), model)
+        self.index.retrieve_vector.return_value = []
+        retriever = VectorRetriever(self.index, RetrieverConfig(), self.embedder)
 
         self.assertEqual(await retriever.retrieve(query="anything", top_k=0), [])
 
-        self.assertEqual(index.retrieve_vector.await_args.kwargs["top_k"], 0)
+        self.assertEqual(self.index.retrieve_vector.await_args.kwargs["top_k"], 0)
 
     async def test_preserves_documents_scores_and_order_from_the_index(self) -> None:
-        index = MagicMock(spec=PostgresIndex)
-        index.config = HYBRID
         documents = [
             Document(id="closest", text="Closest document", score=1.0),
             Document(
@@ -85,10 +78,8 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
                 id="opposite", title="Opposite", text="Opposite document", score=-1.0
             ),
         ]
-        index.retrieve_vector = AsyncMock(return_value=documents)
-        model = MagicMock()
-        model.embed = AsyncMock(return_value=[[1.0] + [0.0] * (EMBED_DIM - 1)])
-        retriever = VectorRetriever(index, RetrieverConfig(), model)
+        self.index.retrieve_vector.return_value = documents
+        retriever = VectorRetriever(self.index, RetrieverConfig(), self.embedder)
 
         results = await retriever.retrieve(query="anything")
 
@@ -102,6 +93,9 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
         await super().asyncSetUp()
         root_half = math.sqrt(0.5)
         self.query_vector = [1.0] + [0.0] * (EMBED_DIM - 1)
+        provider = MagicMock(embed=AsyncMock(return_value=[self.query_vector]))
+        embedder = QwenEmbedder(config=self.index.config.require_embedding(), provider=provider)
+        self.retriever = VectorRetriever(self.index, RetrieverConfig(), embedder)
         documents = [
             ("Closest", self.query_vector),
             ("Unrelated", [0.0, 1.0] + [0.0] * (EMBED_DIM - 2)),
@@ -120,15 +114,7 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
                 )
 
     async def test_orders_documents_by_cosine_similarity(self) -> None:
-        model = MagicMock()
-        model.embed = AsyncMock(return_value=[self.query_vector])
-        retriever = VectorRetriever(
-            self.index,
-            RetrieverConfig(),
-            model,
-        )
-
-        results = await retriever.retrieve(query="anything", top_k=2)
+        results = await self.retriever.retrieve(query="anything", top_k=2)
 
         self.assertEqual(
             [result.title for result in results],
@@ -157,11 +143,7 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
                 ),
                 {"embedding": self.query_vector},
             )
-        model = MagicMock()
-        model.embed = AsyncMock(return_value=[self.query_vector])
-        retriever = VectorRetriever(self.index, RetrieverConfig(), model)
-
-        results = await retriever.retrieve(query="anything", top_k=4)
+        results = await self.retriever.retrieve(query="anything", top_k=4)
 
         untitled = next(result for result in results if result.text == "Untitled")
         self.assertIsNone(untitled.title)
@@ -173,12 +155,8 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
                     "INSERT INTO document (id, title, full_text, len) VALUES ('unembedded', 'Title', 'Not embedded', 2)"
                 )
             )
-        model = MagicMock()
-        model.embed = AsyncMock(return_value=[self.query_vector])
-        retriever = VectorRetriever(self.index, RetrieverConfig(), model)
-
-        results = await retriever.retrieve(query="anything")
+        results = await self.retriever.retrieve(query="anything")
 
         self.assertEqual(len(results), 3)
         self.assertTrue(all(result.score is not None for result in results))
-        self.assertEqual(await retriever.retrieve(query="anything", top_k=0), [])
+        self.assertEqual(await self.retriever.retrieve(query="anything", top_k=0), [])
