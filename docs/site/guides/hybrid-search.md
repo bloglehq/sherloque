@@ -1,3 +1,7 @@
+---
+description: Search a populated index with keywords and embeddings, then inspect the matches from each retriever.
+---
+
 # Query a hybrid index
 
 Use this guide if you already have a populated index with embeddings. The Python `upsert` method currently supports keyword-only indexes. Adding an API key to the [quickstart](../quickstart.md) won't generate document embeddings.

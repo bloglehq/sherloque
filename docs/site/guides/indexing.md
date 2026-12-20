@@ -1,3 +1,7 @@
+---
+description: Keep search results up to date by adding, replacing, and deleting documents with stable IDs.
+---
+
 # Index and update documents
 
 Use the [quickstart](../quickstart.md) script with the schema creation line removed. Place these snippets after the two example writes, inside the `try` block. They use a keyword-only index.

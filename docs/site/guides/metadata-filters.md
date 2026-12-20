@@ -1,3 +1,7 @@
+---
+description: Narrow search results by section, version, or other metadata. Combine conditions and filter by numeric ranges.
+---
+
 # Filter by metadata
 
 Pass `where` to `search` to restrict matches. Run these examples inside the [quickstart](../quickstart.md) after indexing both articles.

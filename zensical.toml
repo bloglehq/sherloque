@@ -23,6 +23,7 @@ nav = [
 ]
 
 [project.theme]
+custom_dir = "docs/site/.overrides"
 logo = "logo.svg"
 favicon = "logo.svg"
 language = "en"

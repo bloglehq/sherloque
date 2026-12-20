@@ -1,3 +1,7 @@
+---
+description: Configure PostgreSQL connections, embedding settings, candidate counts, and OpenRouter models.
+---
+
 # Configuration
 
 ## Database connection

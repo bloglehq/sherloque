@@ -1,3 +1,7 @@
+---
+description: Trace a missing document from keyword matches through merging and reranking to the final results.
+---
+
 # Inspect search results
 
 If a document is missing, compare the matches at each step. Run the following inside the [quickstart](../quickstart.md) after the writes.

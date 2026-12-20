@@ -1,3 +1,7 @@
+---
+description: Add search to a Python app with PostgreSQL and pgvector. Start with a working example, then explore the guides and API reference.
+---
+
 # Sherloque for Python
 
 Sherloque adds search to a Python application. Store English text and metadata in PostgreSQL, then return matching documents by keyword or filter them by fields such as product, version, or team.

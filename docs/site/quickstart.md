@@ -1,3 +1,7 @@
+---
+description: Index two help articles and run your first keyword search with Python and PostgreSQL. No model API key required.
+---
+
 # Run your first search
 
 Index two help articles and find one by keyword. This example runs locally with Python 3.12+, [uv](https://docs.astral.sh/uv/getting-started/installation/), Git, and Docker. It uses BM25 keyword search and needs no API key.

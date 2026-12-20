@@ -1,3 +1,7 @@
+---
+description: Look up Python methods, arguments, and return values for creating indexes, writing documents, and searching.
+---
+
 # Python API
 
 Import `Sherloque`, `PostgresIndex`, `IndexConfig`, and `EmbeddingConfig` from `sherloque`. Import `Document` from `sherloque.document`. Await all methods listed below.
