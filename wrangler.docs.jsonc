@@ -1,0 +1,9 @@
+{
+  "name": "sherloque-docs",
+  "compatibility_date": "2026-12-18",
+  "workers_dev": false,
+  "routes": [
+    { "pattern": "docs.sherloque.xyz", "custom_domain": true }
+  ],
+  "assets": { "directory": "./site" }
+}

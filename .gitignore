@@ -18,3 +18,8 @@ wheels/
 # misc
 ignored/
 scratchpad/*.md
+
+# Documentation build output
+/site/
+/.cache/
+/.wrangler/
