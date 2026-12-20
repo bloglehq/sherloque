@@ -32,7 +32,7 @@ Already have a database? Use its [connection URL](reference/configuration.md) an
 
 ## 3. Index and search
 
-Save this as `quickstart.py` in the repository root.
+Save this as `quickstart.py` in the repository root, or run the [included example](https://github.com/bloglehq/sherloque/blob/main/examples/quickstart.py) with `uv run python examples/quickstart.py`. Run it only once before removing the schema creation line.
 
 ```python
 --8<-- "examples/quickstart.py"

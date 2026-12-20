@@ -13,4 +13,6 @@ uv run --locked --only-group docs zensical serve
 uv run --locked --only-group docs zensical build --strict --clean
 ```
 
-After a clean build, maintainers with Cloudflare access can publish the generated `site/` directory to `docs.sherloque.xyz` with `npx wrangler@4 deploy --config wrangler.docs.jsonc`.
+Cloudflare Workers Builds publishes changes on `main` to [docs.sherloque.xyz](https://docs.sherloque.xyz/). It watches `docs/site/*`, `examples/quickstart.py`, `zensical.toml`, `pyproject.toml`, `uv.lock`, and `wrangler.docs.jsonc`.
+
+For a manual deployment after a clean build, maintainers with Cloudflare access can publish the generated `site/` directory to `docs.sherloque.xyz` with `npx wrangler@4 deploy --config wrangler.docs.jsonc`.
