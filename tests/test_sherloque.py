@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sherloque import IndexConfig, Sherloque
 from sherloque.config import Settings
 from sherloque.document import Document
-from sherloque.embed import BaseEmbedder, Embedder, QwenEmbedder
+from sherloque.embed import BaseEmbedder, QwenEmbedder
 from sherloque.fuse import BordaCountFusion, ReciprocalRankFusion
 from sherloque.metadata_filtering import (
     InvalidMetadataFilterError,
@@ -340,7 +340,9 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock()
-        embedder = Embedder(config=self.index.config.require_embedding(), provider=provider)
+        embedder = QwenEmbedder(
+            config=self.index.config.require_embedding(), provider=provider
+        )
         fuser = MagicMock()
         first = Document(id="first", text="First")
         second = Document(id="second", text="Second")
@@ -378,7 +380,9 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock(return_value=[(2, 0.95), (0, 0.5), (1, 0.1)])
-        embedder = Embedder(config=self.index.config.require_embedding(), provider=provider)
+        embedder = QwenEmbedder(
+            config=self.index.config.require_embedding(), provider=provider
+        )
         search = Sherloque(
             index=self.index,
             retrievers=[

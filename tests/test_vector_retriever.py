@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy import text
 
 from sherloque.document import Document
-from sherloque.embed import BaseEmbedder, Embedder, EmbeddingConfig
+from sherloque.embed import BaseEmbedder, EmbeddingConfig, QwenEmbedder
 from sherloque.index import IndexConfig, PostgresIndex
 from sherloque.retrieve import RetrieverConfig, VectorRetriever
 from tests.database import EMBED_DIM, HYBRID, DatabaseTestCase
@@ -41,7 +41,9 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         index = AsyncMock(config=config)
         model = AsyncMock()
         model.embed.return_value = [[1, 0]]
-        embedder = Embedder(config=config.require_embedding(), provider=model)
+        embedder = QwenEmbedder(
+            config=config.require_embedding(), provider=model, instruction=""
+        )
         await VectorRetriever(index, RetrieverConfig(), embedder).retrieve(query="raw")
         model.embed.assert_awaited_once_with(
             documents=["raw"], model="custom", dimensions=2, normalize=False
@@ -117,7 +119,9 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
         root_half = math.sqrt(0.5)
         self.query_vector = [1.0] + [0.0] * (EMBED_DIM - 1)
         provider = MagicMock(embed=AsyncMock(return_value=[self.query_vector]))
-        embedder = Embedder(config=self.index.config.require_embedding(), provider=provider)
+        embedder = QwenEmbedder(
+            config=self.index.config.require_embedding(), provider=provider
+        )
         self.retriever = VectorRetriever(self.index, RetrieverConfig(), embedder)
         documents = [
             ("Closest", self.query_vector),

@@ -1,10 +1,9 @@
 from sherloque.model_providers import BaseModelProvider
 
-from .base import EmbeddingConfig
-from .provider import Embedder
+from .base import BaseEmbedder, EmbeddingConfig
 
 
-class QwenEmbedder(Embedder):
+class QwenEmbedder(BaseEmbedder):
     """Apply Qwen3's retrieval instruction only to queries."""
 
     DEFAULT_INSTRUCTION = (
@@ -16,13 +15,28 @@ class QwenEmbedder(Embedder):
         *,
         config: EmbeddingConfig,
         provider: BaseModelProvider,
-        instruction: str | None = None,
+        instruction: str = DEFAULT_INSTRUCTION,
     ):
-        """Use the default instruction for None and skip formatting for an empty string."""
-        super().__init__(config=config, provider=provider)
-        self.instruction = self.DEFAULT_INSTRUCTION if instruction is None else instruction
+        """Pass an empty instruction to embed queries without formatting."""
+        self.config = config
+        self.provider = provider
+        self.instruction = instruction
 
     async def embed_query(self, query: str) -> list[float]:
         if self.instruction:
             query = f"Instruct: {self.instruction}\nQuery: {query}"
-        return await super().embed_query(query)
+        (vector,) = await self._embed([query])
+        return vector
+
+    async def embed_documents(self, documents: list[str]) -> list[list[float]]:
+        if not documents:
+            return []
+        return await self._embed(documents)
+
+    async def _embed(self, texts: list[str]) -> list[list[float]]:
+        return await self.provider.embed(
+            documents=texts,
+            model=self.config.model,
+            dimensions=self.config.dim,
+            normalize=self.config.normalize,
+        )

@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from sherloque import default_embedder
-from sherloque.embed import BaseEmbedder, Embedder, EmbeddingConfig, QwenEmbedder
+from sherloque.embed import BaseEmbedder, EmbeddingConfig, QwenEmbedder
 from sherloque.model_providers import BaseModelProvider
 
 
@@ -26,7 +26,7 @@ class EmbedderTests(unittest.IsolatedAsyncioTestCase):
         self.embedder = default_embedder(config=self.config, provider=self.provider)
 
     def test_embedder_creation_requires_keyword_arguments(self):
-        for factory in (Embedder, QwenEmbedder, default_embedder):
+        for factory in (QwenEmbedder, default_embedder):
             with self.subTest(factory=factory), self.assertRaises(TypeError):
                 factory(self.config, self.provider)
 
@@ -72,12 +72,16 @@ class EmbedderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(documents.kwargs["documents"], ["banana bread"])
 
     async def test_empty_instruction_skips_qwen_formatting(self):
-        self.provider.embed.return_value = [[1.0, 0.0]]
-        embedder = QwenEmbedder(config=self.config, provider=self.provider, instruction="")
+        config = EmbeddingConfig(model="custom", dim=2, normalize=False)
+        embedder = QwenEmbedder(config=config, provider=self.provider, instruction="")
+        self.provider.embed.return_value = [[3.0, 4.0]]
 
-        await embedder.embed_query("banana bread")
+        vector = await embedder.embed_query("banana bread")
 
-        self.assertEqual(self.provider.embed.await_args.kwargs["documents"], ["banana bread"])
+        self.assertEqual(vector, [3.0, 4.0])
+        self.provider.embed.assert_awaited_once_with(
+            documents=["banana bread"], model="custom", dimensions=2, normalize=False
+        )
 
     async def test_documents_are_embedded_as_one_unmodified_batch(self):
         self.provider.embed.return_value = [[1.0, 0.0], [0.0, 1.0]]
@@ -95,14 +99,3 @@ class EmbedderTests(unittest.IsolatedAsyncioTestCase):
     async def test_empty_batch_skips_the_provider(self):
         self.assertEqual(await self.embedder.embed_documents([]), [])
         self.provider.embed.assert_not_awaited()
-
-    async def test_plain_embedder_passes_the_original_query(self):
-        config = EmbeddingConfig(model="custom", dim=2, normalize=False)
-        embedder = Embedder(config=config, provider=self.provider)
-        self.provider.embed.return_value = [[3.0, 4.0]]
-
-        vector = await embedder.embed_query("banana bread")
-        self.assertEqual(vector, [3.0, 4.0])
-        self.provider.embed.assert_awaited_once_with(
-            documents=["banana bread"], model="custom", dimensions=2, normalize=False
-        )
