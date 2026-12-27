@@ -4,7 +4,7 @@ from sherloque.document import Document
 
 from .config import Settings, get_async_engine, get_settings
 from .crawler import *
-from .embed import Embedder, EmbeddingConfig, QwenEmbedder
+from .embed import BaseEmbedder, EmbeddingConfig, QwenEmbedder
 from .fuse import FusionStrategy, ReciprocalRankFusion
 from .index import IndexConfig, PostgresIndex
 from .metadata_filtering import parse_metadata_filter
@@ -20,7 +20,9 @@ from .retrieve import (
 )
 
 
-def default_embedder(config: EmbeddingConfig, provider: BaseModelProvider) -> Embedder:
+def default_embedder(
+    *, config: EmbeddingConfig, provider: BaseModelProvider
+) -> BaseEmbedder:
     return QwenEmbedder(config=config, provider=provider)
 
 
@@ -61,8 +63,8 @@ class Sherloque:
     ) -> "Sherloque":
         """Open an index with BM25 and reciprocal rank fusion.
 
-        Indexes with embeddings use QwenEmbedder for vector search with the
-        index's configured model and also enable cross-encoder reranking.
+        Indexes with embeddings use Qwen's query prefix for vector search
+        and also enable cross-encoder reranking.
         Pass components directly to Sherloque() for a custom pipeline.
         """
         engine = engine or get_async_engine()

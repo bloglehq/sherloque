@@ -35,36 +35,20 @@ class FireworksModelProvider(BaseModelProvider):
         self,
         *,
         documents: list[str],
+        model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
-        **kwargs,
+        user: str | None = None,
     ) -> list[list[float]]:
-        """
-        Embeds documents using the Fireworks API.
-
-        `dimensions`, when set, is passed to the API. For Matryoshka (MRL) models
-        like qwen3-embedding-8b this truncates the native 4096-dim vector to the
-        requested size (e.g. 768) server-side.
-
-        `normalize` L2-normalizes each returned vector (default True); Fireworks
-        returns un-normalized vectors, so this is required for cosine consistency
-        with how documents were stored.
-
-        Returns one embedding vector per input document, in the same order.
-        """
-        payload = {
-            "model": self.embed_model,
-            "input": documents,
-            **kwargs,
-        }
-        if dimensions is not None:
-            payload["dimensions"] = dimensions
-        response = await self._post("/embeddings", payload)
-        data = response.json()["data"]
-        vectors = [item["embedding"] for item in data]
-        if normalize:
-            vectors = [self._l2_normalize(v) for v in vectors]
-        return vectors
+        return await self._post_embeddings(
+            {
+                "model": model or self.embed_model,
+                "input": documents,
+            },
+            dimensions=dimensions,
+            normalize=normalize,
+            user=user,
+        )
 
     async def rerank(
         self,
@@ -74,13 +58,13 @@ class FireworksModelProvider(BaseModelProvider):
         top_n: int | None = None,
         token_false_id: int = 2753,
         token_true_id: int = 9454,
-        **kwargs,
     ) -> list[tuple[int, float]]:
-        """
-        Reranks documents based on the query using the Fireworks API.
+        """Rerank with the Qwen3 model's probabilities for the two selected tokens."""
+        if not documents or top_n == 0:
+            return []
+        if top_n is not None and top_n < 0:
+            raise ValueError("top_n must be non-negative")
 
-        Currently, only the `qwen3-reranker-8b` model is supported.
-        """
         prompts = [
             f"<Instruct>: {self.INSTRUCTION}\n<Query>: {query}\n<Document>: {doc}"
             for doc in documents
@@ -91,17 +75,12 @@ class FireworksModelProvider(BaseModelProvider):
             "return_logits": [token_false_id, token_true_id],
             "normalize": True,  # Applies softmax to the selected logits
         }
-        response = await self._post("/embeddings", payload)
-        results: list[tuple[int, float]] = []
-        for i, item in enumerate(response.json()["data"]):
-            probs = item["embedding"]
-            relevance_score = probs[1]  # yes probability is the relevance score
-            results.append((i, relevance_score))
-
-        results.sort(key=lambda x: x[1], reverse=True)
-        if top_n is not None:
-            results = results[:top_n]
-        return results
+        probabilities = await self._post_embeddings(
+            payload, dimensions=None, normalize=False
+        )
+        results = [(i, yes) for i, (_, yes) in enumerate(probabilities)]
+        results.sort(key=lambda item: item[1], reverse=True)
+        return results[:top_n]
 
 
 __all__ = [

@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sherloque import IndexConfig, Sherloque
 from sherloque.config import Settings
 from sherloque.document import Document
-from sherloque.embed import Embedder, QwenEmbedder
+from sherloque.embed import BaseEmbedder, Embedder, QwenEmbedder
 from sherloque.fuse import BordaCountFusion, ReciprocalRankFusion
 from sherloque.metadata_filtering import (
     InvalidMetadataFilterError,
@@ -276,7 +276,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         search.index.retrieve_bm25.assert_not_awaited()
 
     async def test_zero_vector_weight_skips_embedding_and_vector_search(self):
-        embedder = MagicMock(spec=Embedder, config=HYBRID.require_embedding())
+        embedder = MagicMock(spec=BaseEmbedder, config=HYBRID.require_embedding())
         search = Sherloque(
             index=self.index,
             retrievers=[
@@ -340,7 +340,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock()
-        embedder = QwenEmbedder(config=self.index.config.require_embedding(), provider=provider)
+        embedder = Embedder(config=self.index.config.require_embedding(), provider=provider)
         fuser = MagicMock()
         first = Document(id="first", text="First")
         second = Document(id="second", text="Second")
@@ -378,7 +378,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock(return_value=[(2, 0.95), (0, 0.5), (1, 0.1)])
-        embedder = QwenEmbedder(config=self.index.config.require_embedding(), provider=provider)
+        embedder = Embedder(config=self.index.config.require_embedding(), provider=provider)
         search = Sherloque(
             index=self.index,
             retrievers=[

@@ -23,7 +23,7 @@ Design decisions (called out because they bit us before):
   Map stored document IDs to the original BEIR IDs in document.url once
   and translate results from all four retrieval modes before scoring them.
 
-* Both retrievers accept the original query. QwenEmbedder adds
+* Both retrievers accept the original query. The default embedder adds
   Qwen3's retrieval instruction. Document embeddings use the plain text.
 
 * Vector score direction. VectorRetriever now returns `score` = cosine

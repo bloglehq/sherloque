@@ -1,5 +1,3 @@
-from typing import Any
-
 import httpx
 
 from .base import BaseModelProvider
@@ -47,58 +45,23 @@ class OpenRouterModelProvider(BaseModelProvider):
         model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
+        user: str | None = None,
         encoding_format: str = "float",
-        **kwargs: Any,
     ) -> list[list[float]]:
-        if not documents:
-            return []
-        if dimensions is not None and dimensions <= 0:
-            raise ValueError("dimensions must be greater than zero")
         if encoding_format != "float":
             raise ValueError(
                 "Sherloque's numeric embedding interface requires float encoding"
             )
-
-        payload: dict[str, Any] = dict(kwargs)
-        payload.update(
+        return await self._post_embeddings(
             {
                 "model": model or self.embed_model,
                 "input": documents,
-                "encoding_format": encoding_format,
-            }
+                "encoding_format": "float",
+            },
+            dimensions=dimensions,
+            normalize=normalize,
+            user=user,
         )
-        if dimensions is not None:
-            payload["dimensions"] = dimensions
-
-        response = await self._post("/embeddings", payload)
-        try:
-            data = response.json()["data"]
-            indexed_vectors = {
-                int(item["index"]): [float(value) for value in item["embedding"]]
-                for item in data
-            }
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Invalid OpenRouter embeddings response") from exc
-
-        expected_indexes = set(range(len(documents)))
-        if len(data) != len(documents) or set(indexed_vectors) != expected_indexes:
-            raise ValueError(
-                "OpenRouter embeddings response indexes do not match inputs"
-            )
-
-        vectors = [indexed_vectors[index] for index in range(len(documents))]
-        vector_lengths = {len(vector) for vector in vectors}
-        if len(vector_lengths) != 1:
-            raise ValueError(
-                "OpenRouter embeddings response has inconsistent dimensions"
-            )
-        if dimensions is not None and vector_lengths != {dimensions}:
-            raise ValueError(
-                "OpenRouter embeddings response does not match requested dimensions"
-            )
-        if normalize:
-            vectors = [self._l2_normalize(vector) for vector in vectors]
-        return vectors
 
     async def rerank(
         self,
@@ -106,21 +69,17 @@ class OpenRouterModelProvider(BaseModelProvider):
         query: str,
         documents: list[str],
         top_n: int | None = None,
-        **kwargs: Any,
     ) -> list[tuple[int, float]]:
         if not documents or top_n == 0:
             return []
         if top_n is not None and top_n < 0:
             raise ValueError("top_n must be non-negative")
 
-        payload: dict[str, Any] = dict(kwargs)
-        payload.update(
-            {
-                "model": self.rerank_model,
-                "query": query,
-                "documents": documents,
-            }
-        )
+        payload = {
+            "model": self.rerank_model,
+            "query": query,
+            "documents": documents,
+        }
         if top_n is not None:
             payload["top_n"] = top_n
 
@@ -140,7 +99,7 @@ class OpenRouterModelProvider(BaseModelProvider):
             raise ValueError("OpenRouter rerank response contains duplicate indexes")
 
         results.sort(key=lambda item: item[1], reverse=True)
-        return results
+        return results[:top_n]
 
 
 __all__ = ["OpenRouterModelProvider"]

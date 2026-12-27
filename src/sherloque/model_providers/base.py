@@ -32,6 +32,53 @@ class BaseModelProvider(ABC):
         response.raise_for_status()
         return response
 
+    async def _post_embeddings(
+        self,
+        payload: dict,
+        *,
+        dimensions: int | None,
+        normalize: bool,
+        user: str | None = None,
+    ) -> list[list[float]]:
+        """Send an OpenAI-compatible batch and restore its original input order."""
+        count = len(payload["input"])
+        if not count:
+            return []
+        if dimensions is not None:
+            if type(dimensions) is not int or dimensions <= 0:
+                raise ValueError("dimensions must be a positive integer")
+            payload["dimensions"] = dimensions
+        if user is not None:
+            payload["user"] = user
+
+        response = await self._post("/embeddings", payload)
+        try:
+            data = response.json()["data"]
+            indexed = {item["index"]: item["embedding"] for item in data}
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Invalid embeddings response") from exc
+
+        if (
+            len(data) != count
+            or len(indexed) != count
+            or any(type(i) is not int or not 0 <= i < count for i in indexed)
+        ):
+            raise ValueError("Embedding response indexes do not match inputs")
+
+        vectors = []
+        for i in range(count):
+            vector = indexed[i]
+            if not isinstance(vector, list) or not vector:
+                raise ValueError("Expected a non-empty embedding vector")
+            if dimensions is None:
+                dimensions = len(vector)
+            if len(vector) != dimensions:
+                raise ValueError("Embedding response has unexpected dimensions")
+            if any(type(v) not in (int, float) or not math.isfinite(v) for v in vector):
+                raise ValueError("Embedding values must be finite numbers")
+            vectors.append(self._l2_normalize(vector) if normalize else vector)
+        return vectors
+
     async def aclose(self) -> None:
         """Close the HTTP client when it is owned by this provider."""
         if self._owns_http_client:
@@ -44,12 +91,26 @@ class BaseModelProvider(ABC):
         await self.aclose()
 
     @abstractmethod
-    async def embed(self, *, documents: list[str], **kwargs):
-        raise NotImplementedError
+    async def embed(
+        self,
+        *,
+        documents: list[str],
+        model: str | None = None,
+        dimensions: int | None = None,
+        normalize: bool = True,
+        user: str | None = None,
+    ) -> list[list[float]]:
+        """Return one vector per input, in order, using the requested model and width."""
 
     @abstractmethod
-    async def rerank(self, *, query: str, documents: list[str], **kwargs):
-        raise NotImplementedError
+    async def rerank(
+        self,
+        *,
+        query: str,
+        documents: list[str],
+        top_n: int | None = None,
+    ) -> list[tuple[int, float]]:
+        """Return original document indexes and scores in descending score order."""
 
 
 __all__ = [

@@ -1,5 +1,5 @@
 from sherloque.document import Document
-from sherloque.embed import Embedder
+from sherloque.embed import BaseEmbedder
 from sherloque.index import PostgresIndex
 from sherloque.metadata_filtering import MetadataFilterTreeNode
 
@@ -11,7 +11,7 @@ class VectorRetriever(BaseRetriever):
         self,
         index: PostgresIndex,
         config: RetrieverConfig,
-        embedder: Embedder,
+        embedder: BaseEmbedder,
     ):
         if index.config.require_embedding() != embedder.config:
             raise ValueError("Embedder configuration does not match the index")

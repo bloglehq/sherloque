@@ -1,5 +1,3 @@
-from typing import Any
-
 import httpx
 
 from .base import BaseModelProvider
@@ -49,48 +47,21 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
         self,
         *,
         documents: list[str],
+        model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
-        model: str | None = None,
-        **kwargs: Any,
+        user: str | None = None,
     ) -> list[list[float]]:
-        """Embed ``documents`` with the configured OpenAI-compatible model."""
-        if not documents:
-            return []
-
-        # Float encoding is required because callers consume numeric vectors.
-        # Keep model and input under provider control rather than allowing
-        # arbitrary keyword arguments to silently replace them.
-        payload = dict(kwargs)
-        payload.update(
+        return await self._post_embeddings(
             {
                 "model": model or self.embed_model,
                 "input": documents,
                 "encoding_format": "float",
-            }
+            },
+            dimensions=dimensions,
+            normalize=normalize,
+            user=user,
         )
-        if dimensions is not None:
-            if dimensions <= 0:
-                raise ValueError("dimensions must be greater than zero")
-            payload["dimensions"] = dimensions
-
-        response = await self._post("/embeddings", payload)
-        response_data = response.json()
-        try:
-            data = response_data["data"]
-            ordered = sorted(data, key=lambda item: item["index"])
-            vectors = [item["embedding"] for item in ordered]
-        except (KeyError, TypeError) as exc:
-            raise ValueError("Invalid OpenAI-compatible embeddings response") from exc
-
-        if len(vectors) != len(documents):
-            raise ValueError(
-                "OpenAI-compatible embeddings response returned "
-                f"{len(vectors)} vectors for {len(documents)} inputs"
-            )
-        if normalize:
-            vectors = [self._l2_normalize(vector) for vector in vectors]
-        return vectors
 
     async def rerank(
         self,
@@ -99,7 +70,6 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
         documents: list[str],
         top_n: int | None = None,
         dimensions: int | None = None,
-        **kwargs: Any,
     ) -> list[tuple[int, float]]:
         """Rank documents by cosine similarity to ``query``.
 
@@ -117,7 +87,6 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
             model=self.rerank_model,
             dimensions=dimensions,
             normalize=True,
-            **kwargs,
         )
         query_vector, *document_vectors = vectors
         results = [
@@ -125,7 +94,7 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
             for index, document_vector in enumerate(document_vectors)
         ]
         results.sort(key=lambda item: item[1], reverse=True)
-        return results if top_n is None else results[:top_n]
+        return results[:top_n]
 
 
 __all__ = [

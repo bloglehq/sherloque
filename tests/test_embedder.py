@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from sherloque import default_embedder
-from sherloque.embed import Embedder, EmbeddingConfig, QwenEmbedder
+from sherloque.embed import BaseEmbedder, Embedder, EmbeddingConfig, QwenEmbedder
 from sherloque.model_providers import BaseModelProvider
 
 
@@ -22,18 +22,24 @@ class EmbeddingConfigTests(unittest.TestCase):
 class EmbedderTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.provider = AsyncMock(spec=BaseModelProvider)
-        self.config = EmbeddingConfig(model="Qwen/Qwen3-Embedding-4B", dim=2, normalize=True)
-        self.embedder = QwenEmbedder(config=self.config, provider=self.provider)
+        self.config = EmbeddingConfig(model="custom", dim=2, normalize=True)
+        self.embedder = default_embedder(config=self.config, provider=self.provider)
 
-    def test_default_embedder_uses_qwen_regardless_of_model_name(self):
-        config = EmbeddingConfig(model="custom", dim=2, normalize=False)
-        embedder = default_embedder(config, self.provider)
+    def test_embedder_creation_requires_keyword_arguments(self):
+        for factory in (Embedder, QwenEmbedder, default_embedder):
+            with self.subTest(factory=factory), self.assertRaises(TypeError):
+                factory(self.config, self.provider)
 
-        self.assertIsInstance(embedder, QwenEmbedder)
-        self.assertIs(embedder.config, config)
-        self.assertIs(embedder.provider, self.provider)
+    def test_base_embedder_requires_both_operations(self):
+        class QueryOnly(BaseEmbedder):
+            async def embed_query(self, query: str) -> list[float]:
+                return [1.0]
 
-    async def test_qwen_query_gets_a_retrieval_instruction_and_one_vector(self):
+        with self.assertRaisesRegex(TypeError, "embed_documents"):
+            QueryOnly()
+
+    async def test_default_prefix_applies_regardless_of_model_name(self):
+        self.assertIsInstance(self.embedder, QwenEmbedder)
         self.provider.embed.return_value = [[1.0, 0.0]]
 
         vector = await self.embedder.embed_query("banana bread")
@@ -49,30 +55,31 @@ class EmbedderTests(unittest.IsolatedAsyncioTestCase):
             normalize=True,
         )
 
-    async def test_qwen_instruction_is_scoped_to_each_embedder(self):
+    async def test_custom_instruction_only_applies_to_queries(self):
         self.provider.embed.return_value = [[1.0, 0.0]]
-        custom = QwenEmbedder(self.config, self.provider, instruction="Find matching recipes")
+        custom = QwenEmbedder(
+            config=self.config, provider=self.provider, instruction="Find matching recipes"
+        )
 
         await custom.embed_query("banana bread")
-        await self.embedder.embed_query("banana bread")
+        await custom.embed_documents(["banana bread"])
 
+        query, documents = self.provider.embed.await_args_list
         self.assertEqual(
-            [call.kwargs["documents"] for call in self.provider.embed.await_args_list],
-            [
-                ["Instruct: Find matching recipes\nQuery: banana bread"],
-                [f"Instruct: {QwenEmbedder.DEFAULT_INSTRUCTION}\nQuery: banana bread"],
-            ],
+            query.kwargs["documents"],
+            ["Instruct: Find matching recipes\nQuery: banana bread"],
         )
+        self.assertEqual(documents.kwargs["documents"], ["banana bread"])
 
     async def test_empty_instruction_skips_qwen_formatting(self):
         self.provider.embed.return_value = [[1.0, 0.0]]
-        embedder = QwenEmbedder(self.config, self.provider, instruction="")
+        embedder = QwenEmbedder(config=self.config, provider=self.provider, instruction="")
 
         await embedder.embed_query("banana bread")
 
         self.assertEqual(self.provider.embed.await_args.kwargs["documents"], ["banana bread"])
 
-    async def test_qwen_documents_are_embedded_as_one_unmodified_batch(self):
+    async def test_documents_are_embedded_as_one_unmodified_batch(self):
         self.provider.embed.return_value = [[1.0, 0.0], [0.0, 1.0]]
 
         vectors = await self.embedder.embed_documents(["banana bread", "apple pie"])

@@ -22,7 +22,7 @@ if str(SRC_DIR) not in sys.path:
 
 from sherloque import default_embedder  # noqa: E402
 from sherloque.config import get_async_engine, get_settings  # noqa: E402
-from sherloque.embed import Embedder, EmbeddingConfig  # noqa: E402
+from sherloque.embed import BaseEmbedder, EmbeddingConfig  # noqa: E402
 from sherloque.model_providers import OpenRouterModelProvider  # noqa: E402
 
 LOG = logging.getLogger("reembed_documents")
@@ -81,7 +81,7 @@ def save_checkpoint(path: Path, state: dict) -> None:
 
 
 async def embed_with_backoff(
-    embedder: Embedder,
+    embedder: BaseEmbedder,
     texts: list[str],
 ) -> list[list[float]]:
     delay = 2.0
