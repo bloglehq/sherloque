@@ -51,7 +51,6 @@ class BaseModelProvider(ABC):
         model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
-        user: str | None = None,
     ) -> list[list[float]]:
         raise NotImplementedError
 

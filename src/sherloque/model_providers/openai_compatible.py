@@ -1,3 +1,5 @@
+from typing import Any
+
 import httpx
 
 from .base import BaseModelProvider
@@ -47,27 +49,30 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
         self,
         *,
         documents: list[str],
-        model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
-        user: str | None = None,
+        model: str | None = None,
+        **kwargs: Any,
     ) -> list[list[float]]:
         """Embed ``documents`` with the configured OpenAI-compatible model."""
         if not documents:
             return []
 
         # Float encoding is required because callers consume numeric vectors.
-        payload = {
-            "model": model or self.embed_model,
-            "input": documents,
-            "encoding_format": "float",
-        }
+        # Keep model and input under provider control rather than allowing
+        # arbitrary keyword arguments to silently replace them.
+        payload = dict(kwargs)
+        payload.update(
+            {
+                "model": model or self.embed_model,
+                "input": documents,
+                "encoding_format": "float",
+            }
+        )
         if dimensions is not None:
             if dimensions <= 0:
                 raise ValueError("dimensions must be greater than zero")
             payload["dimensions"] = dimensions
-        if user is not None:
-            payload["user"] = user
 
         response = await self._post("/embeddings", payload)
         response_data = response.json()
@@ -94,6 +99,7 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
         documents: list[str],
         top_n: int | None = None,
         dimensions: int | None = None,
+        **kwargs: Any,
     ) -> list[tuple[int, float]]:
         """Rank documents by cosine similarity to ``query``.
 
@@ -111,6 +117,7 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
             model=self.rerank_model,
             dimensions=dimensions,
             normalize=True,
+            **kwargs,
         )
         query_vector, *document_vectors = vectors
         results = [

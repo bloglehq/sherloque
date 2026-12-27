@@ -5,7 +5,6 @@ from unittest.mock import patch
 import httpx
 
 from sherloque.model_providers import (
-    BaseModelProvider,
     FireworksModelProvider,
     OpenAICompatibleModelProvider,
     OpenRouterModelProvider,
@@ -38,7 +37,9 @@ def mock_transport(rerank_key: str = "results") -> httpx.MockTransport:
 
 
 class ModelProviderContract:
-    provider: BaseModelProvider
+    provider: (
+        FireworksModelProvider | OpenAICompatibleModelProvider | OpenRouterModelProvider
+    )
 
     async def test_embed_contract(self) -> None:
         vectors = await self.provider.embed(documents=["one", "two"])
@@ -56,13 +57,16 @@ class ModelProviderContract:
         self.assertEqual(payload["dimensions"], 2)
         self.assertEqual(vectors, [[3.0, 4.0], [4.0, 3.0]])
 
-    async def test_unknown_options_fail_before_request(self) -> None:
-        with patch.object(self.provider, "_post") as post:
-            with self.assertRaises(TypeError):
-                await self.provider.embed(documents=["one"], unknown_option=True)
-            with self.assertRaises(TypeError):
-                await self.provider.rerank(query="query", documents=["one"], top_k=1)
-            post.assert_not_awaited()
+    async def test_provider_options_are_forwarded(self) -> None:
+        with patch.object(self.provider, "_post", wraps=self.provider._post) as post:
+            await self.provider.embed(documents=["one"], custom_option="test")
+            await self.provider.rerank(
+                query="query", documents=["best", "worst"], custom_option="test"
+            )
+
+        self.assertEqual(post.await_count, 2)
+        for call in post.await_args_list:
+            self.assertEqual(call.args[1]["custom_option"], "test")
 
     async def test_empty_rerank_skips_the_provider_request(self) -> None:
         with patch.object(self.provider, "_post") as post:

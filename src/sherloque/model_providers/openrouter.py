@@ -1,3 +1,5 @@
+from typing import Any
+
 import httpx
 
 from .base import BaseModelProvider
@@ -45,8 +47,8 @@ class OpenRouterModelProvider(BaseModelProvider):
         model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
-        user: str | None = None,
         encoding_format: str = "float",
+        **kwargs: Any,
     ) -> list[list[float]]:
         if not documents:
             return []
@@ -57,15 +59,16 @@ class OpenRouterModelProvider(BaseModelProvider):
                 "Sherloque's numeric embedding interface requires float encoding"
             )
 
-        payload = {
-            "model": model or self.embed_model,
-            "input": documents,
-            "encoding_format": encoding_format,
-        }
+        payload: dict[str, Any] = dict(kwargs)
+        payload.update(
+            {
+                "model": model or self.embed_model,
+                "input": documents,
+                "encoding_format": encoding_format,
+            }
+        )
         if dimensions is not None:
             payload["dimensions"] = dimensions
-        if user is not None:
-            payload["user"] = user
 
         response = await self._post("/embeddings", payload)
         try:
@@ -103,17 +106,21 @@ class OpenRouterModelProvider(BaseModelProvider):
         query: str,
         documents: list[str],
         top_n: int | None = None,
+        **kwargs: Any,
     ) -> list[tuple[int, float]]:
         if not documents or top_n == 0:
             return []
         if top_n is not None and top_n < 0:
             raise ValueError("top_n must be non-negative")
 
-        payload = {
-            "model": self.rerank_model,
-            "query": query,
-            "documents": documents,
-        }
+        payload: dict[str, Any] = dict(kwargs)
+        payload.update(
+            {
+                "model": self.rerank_model,
+                "query": query,
+                "documents": documents,
+            }
+        )
         if top_n is not None:
             payload["top_n"] = top_n
 

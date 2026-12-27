@@ -38,7 +38,7 @@ class FireworksModelProvider(BaseModelProvider):
         model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
-        user: str | None = None,
+        **kwargs,
     ) -> list[list[float]]:
         """
         Embeds documents using the Fireworks API.
@@ -54,13 +54,12 @@ class FireworksModelProvider(BaseModelProvider):
         Returns one embedding vector per input document, in the same order.
         """
         payload = {
+            **kwargs,
             "model": model or self.embed_model,
             "input": documents,
         }
         if dimensions is not None:
             payload["dimensions"] = dimensions
-        if user is not None:
-            payload["user"] = user
         response = await self._post("/embeddings", payload)
         data = response.json()["data"]
         vectors = [item["embedding"] for item in data]
@@ -74,16 +73,18 @@ class FireworksModelProvider(BaseModelProvider):
         query: str,
         documents: list[str],
         top_n: int | None = None,
+        **kwargs,
     ) -> list[tuple[int, float]]:
         if not documents or top_n == 0:
             return []
 
         payload = {
+            "task": self.INSTRUCTION,
+            "return_documents": False,
+            **kwargs,
             "model": self.rerank_model,
             "query": query,
             "documents": documents,
-            "task": self.INSTRUCTION,
-            "return_documents": False,
         }
         if top_n is not None:
             payload["top_n"] = top_n
