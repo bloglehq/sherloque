@@ -52,7 +52,7 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
         normalize: bool = True,
         user: str | None = None,
     ) -> list[list[float]]:
-        return await self._post_embeddings(
+        return await self._post_embed(
             {
                 "model": model or self.embed_model,
                 "input": documents,

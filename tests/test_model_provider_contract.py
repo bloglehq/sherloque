@@ -12,36 +12,30 @@ from sherloque.model_providers import (
 )
 
 
-def mock_transport() -> httpx.MockTransport:
+def mock_transport(rerank_key: str = "results") -> httpx.MockTransport:
     async def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         if request.url.path.endswith("/rerank"):
             return httpx.Response(
                 200,
                 json={
-                    "results": [
+                    rerank_key: [
                         {"index": 1, "relevance_score": 0.2},
                         {"index": 0, "relevance_score": 0.9},
                     ]
                 },
             )
-        if "return_logits" in body:
-            data = [
-                {"index": 0, "embedding": [0.1, 0.9]},
-                {"index": 1, "embedding": [0.8, 0.2]},
-            ]
-        else:
-            vectors = {
-                "query": [1.0, 0.0],
-                "best": [1.0, 0.0],
-                "worst": [-1.0, 0.0],
-                "one": [3.0, 4.0],
-                "two": [4.0, 3.0],
-            }
-            data = [
-                {"index": index, "embedding": vectors[text]}
-                for index, text in enumerate(body["input"])
-            ]
+        vectors = {
+            "query": [1.0, 0.0],
+            "best": [1.0, 0.0],
+            "worst": [-1.0, 0.0],
+            "one": [3.0, 4.0],
+            "two": [4.0, 3.0],
+        }
+        data = [
+            {"index": index, "embedding": vectors[text]}
+            for index, text in enumerate(body["input"])
+        ]
         return httpx.Response(200, json={"data": data[::-1]})
 
     return httpx.MockTransport(handler)
@@ -160,7 +154,7 @@ class FireworksContractTests(
         await self.provider.http_client.aclose()
         self.provider.http_client = httpx.AsyncClient(
             base_url="https://fireworks.test/v1",
-            transport=mock_transport(),
+            transport=mock_transport(rerank_key="data"),
         )
 
     async def asyncTearDown(self) -> None:

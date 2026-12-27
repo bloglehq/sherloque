@@ -52,7 +52,7 @@ class OpenRouterModelProvider(BaseModelProvider):
             raise ValueError(
                 "Sherloque's numeric embedding interface requires float encoding"
             )
-        return await self._post_embeddings(
+        return await self._post_embed(
             {
                 "model": model or self.embed_model,
                 "input": documents,
@@ -70,36 +70,15 @@ class OpenRouterModelProvider(BaseModelProvider):
         documents: list[str],
         top_n: int | None = None,
     ) -> list[tuple[int, float]]:
-        if not documents or top_n == 0:
-            return []
-        if top_n is not None and top_n < 0:
-            raise ValueError("top_n must be non-negative")
-
-        payload = {
-            "model": self.rerank_model,
-            "query": query,
-            "documents": documents,
-        }
-        if top_n is not None:
-            payload["top_n"] = top_n
-
-        response = await self._post("/rerank", payload)
-        try:
-            raw_results = response.json()["results"]
-            results = [
-                (int(item["index"]), float(item["relevance_score"]))
-                for item in raw_results
-            ]
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Invalid OpenRouter rerank response") from exc
-
-        if any(index < 0 or index >= len(documents) for index, _ in results):
-            raise ValueError("OpenRouter rerank response contains an invalid index")
-        if len({index for index, _ in results}) != len(results):
-            raise ValueError("OpenRouter rerank response contains duplicate indexes")
-
-        results.sort(key=lambda item: item[1], reverse=True)
-        return results[:top_n]
+        return await self._post_rerank(
+            {
+                "model": self.rerank_model,
+                "query": query,
+                "documents": documents,
+            },
+            results_key="results",
+            top_n=top_n,
+        )
 
 
 __all__ = ["OpenRouterModelProvider"]

@@ -40,7 +40,7 @@ class FireworksModelProvider(BaseModelProvider):
         normalize: bool = True,
         user: str | None = None,
     ) -> list[list[float]]:
-        return await self._post_embeddings(
+        return await self._post_embed(
             {
                 "model": model or self.embed_model,
                 "input": documents,
@@ -56,31 +56,18 @@ class FireworksModelProvider(BaseModelProvider):
         query: str,
         documents: list[str],
         top_n: int | None = None,
-        token_false_id: int = 2753,
-        token_true_id: int = 9454,
     ) -> list[tuple[int, float]]:
-        """Rerank with the Qwen3 model's probabilities for the two selected tokens."""
-        if not documents or top_n == 0:
-            return []
-        if top_n is not None and top_n < 0:
-            raise ValueError("top_n must be non-negative")
-
-        prompts = [
-            f"<Instruct>: {self.INSTRUCTION}\n<Query>: {query}\n<Document>: {doc}"
-            for doc in documents
-        ]
-        payload = {
-            "model": self.rerank_model,
-            "input": prompts,
-            "return_logits": [token_false_id, token_true_id],
-            "normalize": True,  # Applies softmax to the selected logits
-        }
-        probabilities = await self._post_embeddings(
-            payload, dimensions=None, normalize=False
+        return await self._post_rerank(
+            {
+                "model": self.rerank_model,
+                "query": query,
+                "documents": documents,
+                "task": self.INSTRUCTION,
+                "return_documents": False,
+            },
+            results_key="data",
+            top_n=top_n,
         )
-        results = [(i, yes) for i, (_, yes) in enumerate(probabilities)]
-        results.sort(key=lambda item: item[1], reverse=True)
-        return results[:top_n]
 
 
 __all__ = [

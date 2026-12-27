@@ -32,7 +32,7 @@ class BaseModelProvider(ABC):
         response.raise_for_status()
         return response
 
-    async def _post_embeddings(
+    async def _post_embed(
         self,
         payload: dict,
         *,
@@ -78,6 +78,46 @@ class BaseModelProvider(ABC):
                 raise ValueError("Embedding values must be finite numbers")
             vectors.append(self._l2_normalize(vector) if normalize else vector)
         return vectors
+
+    async def _post_rerank(
+        self,
+        payload: dict,
+        *,
+        results_key: str,
+        top_n: int | None,
+    ) -> list[tuple[int, float]]:
+        """Return relevance scores paired with the original document indexes."""
+        count = len(payload["documents"])
+        if not count or top_n == 0:
+            return []
+        if top_n is not None:
+            if top_n < 0:
+                raise ValueError("top_n must be non-negative")
+            payload["top_n"] = top_n
+
+        response = await self._post("/rerank", payload)
+        try:
+            items = response.json()[results_key]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Invalid rerank response") from exc
+        if not isinstance(items, list):
+            raise ValueError("Invalid rerank response")
+
+        scores = {}
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError("Invalid rerank response")
+            index = item.get("index")
+            score = item.get("relevance_score")
+            if type(index) is not int or not 0 <= index < count:
+                raise ValueError("Rerank response contains an invalid index")
+            if index in scores:
+                raise ValueError("Rerank response contains duplicate indexes")
+            if type(score) not in (int, float) or not math.isfinite(score):
+                raise ValueError("Rerank response contains an invalid score")
+            scores[index] = float(score)
+
+        return sorted(scores.items(), key=lambda item: item[1], reverse=True)[:top_n]
 
     async def aclose(self) -> None:
         """Close the HTTP client when it is owned by this provider."""
