@@ -12,12 +12,11 @@ class FireworksModelProviderTests(unittest.IsolatedAsyncioTestCase):
 
         async def handler(request: httpx.Request) -> httpx.Response:
             self.requests.append(request)
-            body = json.loads(request.content)
-            if "return_logits" in body:
-                scores = [0.9, 0.2, 0.7]
+            if request.url.path == "/v1/rerank":
                 data = [
-                    {"index": index, "embedding": [1 - score, score]}
-                    for index, score in enumerate(scores)
+                    {"index": 2, "relevance_score": 0.7},
+                    {"index": 0, "relevance_score": 0.9},
+                    {"index": 1, "relevance_score": 0.2},
                 ]
             else:
                 data = [
@@ -60,19 +59,32 @@ class FireworksModelProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(vectors, [[0.6, 0.8], [0.0, 0.0]])
         self.assertEqual(self.requests[0].headers["authorization"], "Bearer secret")
 
-    async def test_rerank_builds_prompts_and_returns_top_results(self) -> None:
+    async def test_rerank_uses_native_endpoint_and_returns_top_results(self) -> None:
         results = await self.provider.rerank(
             query="query",
             documents=["one", "two", "three"],
             top_n=2,
         )
 
-        body = json.loads(self.requests[0].content)
-        self.assertEqual(body["model"], "fireworks/qwen3-reranker-8b")
-        self.assertEqual(body["return_logits"], [2753, 9454])
-        self.assertTrue(body["normalize"])
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.requests[0].url.path, "/v1/rerank")
         self.assertEqual(
-            body["input"][0],
-            f"<Instruct>: {self.provider.INSTRUCTION}\n<Query>: query\n<Document>: one",
+            json.loads(self.requests[0].content),
+            {
+                "model": "fireworks/qwen3-reranker-8b",
+                "query": "query",
+                "documents": ["one", "two", "three"],
+                "task": self.provider.INSTRUCTION,
+                "return_documents": False,
+                "top_n": 2,
+            },
         )
         self.assertEqual(results, [(0, 0.9), (2, 0.7)])
+
+    async def test_rerank_omits_top_n_by_default(self) -> None:
+        results = await self.provider.rerank(
+            query="query", documents=["one", "two", "three"]
+        )
+
+        self.assertNotIn("top_n", json.loads(self.requests[0].content))
+        self.assertEqual(results, [(0, 0.9), (2, 0.7), (1, 0.2)])

@@ -35,6 +35,7 @@ class FireworksModelProvider(BaseModelProvider):
         self,
         *,
         documents: list[str],
+        model: str | None = None,
         dimensions: int | None = None,
         normalize: bool = True,
         **kwargs,
@@ -53,9 +54,9 @@ class FireworksModelProvider(BaseModelProvider):
         Returns one embedding vector per input document, in the same order.
         """
         payload = {
-            "model": self.embed_model,
-            "input": documents,
             **kwargs,
+            "model": model or self.embed_model,
+            "input": documents,
         }
         if dimensions is not None:
             payload["dimensions"] = dimensions
@@ -72,32 +73,27 @@ class FireworksModelProvider(BaseModelProvider):
         query: str,
         documents: list[str],
         top_n: int | None = None,
-        token_false_id: int = 2753,
-        token_true_id: int = 9454,
         **kwargs,
     ) -> list[tuple[int, float]]:
-        """
-        Reranks documents based on the query using the Fireworks API.
+        if not documents or top_n == 0:
+            return []
 
-        Currently, only the `qwen3-reranker-8b` model is supported.
-        """
-        prompts = [
-            f"<Instruct>: {self.INSTRUCTION}\n<Query>: {query}\n<Document>: {doc}"
-            for doc in documents
-        ]
         payload = {
+            "task": self.INSTRUCTION,
+            "return_documents": False,
+            **kwargs,
             "model": self.rerank_model,
-            "input": prompts,
-            "return_logits": [token_false_id, token_true_id],
-            "normalize": True,  # Applies softmax to the selected logits
+            "query": query,
+            "documents": documents,
         }
-        response = await self._post("/embeddings", payload)
-        results: list[tuple[int, float]] = []
-        for i, item in enumerate(response.json()["data"]):
-            probs = item["embedding"]
-            relevance_score = probs[1]  # yes probability is the relevance score
-            results.append((i, relevance_score))
+        if top_n is not None:
+            payload["top_n"] = top_n
 
+        response = await self._post("/rerank", payload)
+        results = [
+            (item["index"], item["relevance_score"])
+            for item in response.json()["data"]
+        ]
         results.sort(key=lambda x: x[1], reverse=True)
         if top_n is not None:
             results = results[:top_n]

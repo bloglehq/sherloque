@@ -1,7 +1,6 @@
 from sqlalchemy import text
 
 from sherloque import Sherloque
-from sherloque.retrieve.vector import QWEN3_QUERY_TASK
 from tests.database import EMBED_DIM, DatabaseTestCase
 
 
@@ -118,7 +117,10 @@ class SearchPipelineTests(DatabaseTestCase):
 
         self.assertEqual(
             model.embedding_inputs,
-            [f"Instruct: {QWEN3_QUERY_TASK}\nQuery: python"],
+            [
+                "Instruct: Given a search query, retrieve relevant documents that "
+                "answer the query\nQuery: python"
+            ],
         )
         self.assertEqual(model.rerank_query, "python")
         self.assertEqual(

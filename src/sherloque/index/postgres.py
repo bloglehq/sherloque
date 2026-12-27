@@ -1,7 +1,7 @@
 from collections.abc import Awaitable, Callable
 
 from pgvector.sqlalchemy import Vector
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, field_validator
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -35,21 +35,24 @@ from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.schema import CreateSchema
 
 from sherloque.document import Document
+from sherloque.embed import EmbeddingConfig
 from sherloque.metadata_filtering import MetadataFilterTreeNode
 from sherloque.utils import preprocess_text
 
 from .postgres_metadata_filter import compile_metadata_filter
 
 
-class EmbeddingConfig(BaseModel, frozen=True, extra="forbid", strict=True):
-    model: str = Field(pattern=r"\S")
-    # pgvector HNSW supports up to 2,000 dimensions for vector.
-    dim: int = Field(gt=0, le=2000)
-    normalize: bool
-
-
 class IndexConfig(BaseModel, frozen=True, extra="forbid", strict=True):
     embedding: EmbeddingConfig | None = None
+
+    @field_validator("embedding")
+    @classmethod
+    def validate_embedding_dimensions(
+        cls, embedding: EmbeddingConfig | None
+    ) -> EmbeddingConfig | None:
+        if embedding is not None and embedding.dim > 2000:
+            raise ValueError("pgvector HNSW indexes support at most 2000 dimensions")
+        return embedding
 
     @property
     def embeddings_enabled(self) -> bool:

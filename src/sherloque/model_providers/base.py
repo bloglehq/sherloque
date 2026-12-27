@@ -44,11 +44,24 @@ class BaseModelProvider(ABC):
         await self.aclose()
 
     @abstractmethod
-    async def embed(self, *, documents: list[str], **kwargs):
+    async def embed(
+        self,
+        *,
+        documents: list[str],
+        model: str | None = None,
+        dimensions: int | None = None,
+        normalize: bool = True,
+    ) -> list[list[float]]:
         raise NotImplementedError
 
     @abstractmethod
-    async def rerank(self, *, query: str, documents: list[str], **kwargs):
+    async def rerank(
+        self,
+        *,
+        query: str,
+        documents: list[str],
+        top_n: int | None = None,
+    ) -> list[tuple[int, float]]:
         raise NotImplementedError
 
 

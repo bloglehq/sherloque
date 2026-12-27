@@ -1,49 +1,80 @@
 import json
-import math
 import unittest
+from unittest.mock import patch
 
 import httpx
 
 from sherloque.model_providers import (
     FireworksModelProvider,
     OpenAICompatibleModelProvider,
+    OpenRouterModelProvider,
 )
 
 
-def mock_transport() -> httpx.MockTransport:
+def mock_transport(rerank_key: str = "results") -> httpx.MockTransport:
     async def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
-        if "return_logits" in body:
-            data = [
-                {"index": 0, "embedding": [0.1, 0.9]},
-                {"index": 1, "embedding": [0.8, 0.2]},
+        if request.url.path.endswith("/rerank"):
+            results = [
+                {"index": 0, "relevance_score": 0.9},
+                {"index": 1, "relevance_score": 0.2},
             ]
-        else:
-            vectors = {
-                "query": [1.0, 0.0],
-                "best": [1.0, 0.0],
-                "worst": [-1.0, 0.0],
-                "one": [3.0, 4.0],
-                "two": [4.0, 3.0],
-            }
-            data = [
-                {"index": index, "embedding": vectors[text]}
-                for index, text in enumerate(body["input"])
-            ]
+            return httpx.Response(200, json={rerank_key: results[:body.get("top_n")]})
+        vectors = {
+            "query": [1.0, 0.0],
+            "best": [1.0, 0.0],
+            "worst": [-1.0, 0.0],
+            "one": [3.0, 4.0],
+            "two": [4.0, 3.0],
+        }
+        data = [
+            {"index": index, "embedding": vectors[text]}
+            for index, text in enumerate(body["input"])
+        ]
         return httpx.Response(200, json={"data": data})
 
     return httpx.MockTransport(handler)
 
 
 class ModelProviderContract:
-    provider: FireworksModelProvider | OpenAICompatibleModelProvider
+    provider: (
+        FireworksModelProvider | OpenAICompatibleModelProvider | OpenRouterModelProvider
+    )
 
     async def test_embed_contract(self) -> None:
         vectors = await self.provider.embed(documents=["one", "two"])
 
-        self.assertEqual(len(vectors), 2)
-        for vector in vectors:
-            self.assertAlmostEqual(math.sqrt(sum(value**2 for value in vector)), 1.0)
+        self.assertEqual(vectors, [[0.6, 0.8], [0.8, 0.6]])
+
+    async def test_embed_uses_explicit_model_and_can_return_raw_vectors(self) -> None:
+        with patch.object(self.provider, "_post", wraps=self.provider._post) as post:
+            vectors = await self.provider.embed(
+                documents=["one", "two"], model="custom", dimensions=2, normalize=False
+            )
+
+        payload = post.await_args.args[1]
+        self.assertEqual(payload["model"], "custom")
+        self.assertEqual(payload["dimensions"], 2)
+        self.assertEqual(vectors, [[3.0, 4.0], [4.0, 3.0]])
+
+    async def test_provider_options_are_forwarded(self) -> None:
+        with patch.object(self.provider, "_post", wraps=self.provider._post) as post:
+            await self.provider.embed(documents=["one"], custom_option="test")
+            await self.provider.rerank(
+                query="query", documents=["best", "worst"], custom_option="test"
+            )
+
+        self.assertEqual(post.await_count, 2)
+        for call in post.await_args_list:
+            self.assertEqual(call.args[1]["custom_option"], "test")
+
+    async def test_empty_rerank_skips_the_provider_request(self) -> None:
+        with patch.object(self.provider, "_post") as post:
+            self.assertEqual(await self.provider.rerank(query="query", documents=[]), [])
+            self.assertEqual(
+                await self.provider.rerank(query="query", documents=["one"], top_n=0), []
+            )
+            post.assert_not_awaited()
 
     async def test_rerank_contract(self) -> None:
         results = await self.provider.rerank(
@@ -53,8 +84,39 @@ class ModelProviderContract:
         )
 
         self.assertEqual(len(results), 1)
-        self.assertIn(results[0][0], range(2))
+        self.assertEqual(results[0][0], 0)
         self.assertIsInstance(results[0][1], float)
+
+
+class OpenRouterContractTests(ModelProviderContract, unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        client = httpx.AsyncClient(
+            base_url="https://openrouter.test/v1", transport=mock_transport()
+        )
+        self.addAsyncCleanup(client.aclose)
+        self.provider = OpenRouterModelProvider(http_client=client)
+
+    async def test_bad_embedding_batches_are_rejected(self) -> None:
+        first = {"index": 0, "embedding": [1, 2]}
+        batches = {
+            "missing result": [first],
+            "duplicate index": [first, first],
+            "out of range": [first, {"index": 2, "embedding": [3, 4]}],
+            "wrong dimensions": [first, {"index": 1, "embedding": [3]}],
+            "invalid value": [first, {"index": 1, "embedding": [3, None]}],
+        }
+        for case, data in batches.items():
+            response = httpx.Response(200, json={"data": data})
+            with (
+                self.subTest(case=case),
+                patch.object(self.provider, "_post", return_value=response),
+                self.assertRaises(ValueError),
+            ):
+                await self.provider.embed(documents=["one", "two"], dimensions=2)
+
+    async def test_requested_dimension_is_enforced_even_for_a_single_vector(self):
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            await self.provider.embed(documents=["one"], dimensions=3)
 
 
 class OpenAICompatibleContractTests(
@@ -87,7 +149,7 @@ class FireworksContractTests(
         await self.provider.http_client.aclose()
         self.provider.http_client = httpx.AsyncClient(
             base_url="https://fireworks.test/v1",
-            transport=mock_transport(),
+            transport=mock_transport(rerank_key="data"),
         )
 
     async def asyncTearDown(self) -> None:
