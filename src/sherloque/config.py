@@ -1,9 +1,7 @@
-from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
 from pgvector.asyncpg import register_vector
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import event
@@ -73,19 +71,8 @@ def get_async_engine() -> AsyncEngine:
     return engine
 
 
-@lru_cache
-def get_async_lifespan():
-    @asynccontextmanager
-    async def lifespan(_: FastAPI):
-        engine = get_async_engine()
-        async with engine.begin() as conn:
-            await conn.run_sync()
-        yield
-
-
 __all__ = [
     "Settings",
     "get_async_engine",
-    "get_async_lifespan",
     "get_settings",
 ]
