@@ -235,27 +235,33 @@ class PostgresIndex:
         """Atomically create a new index. Any existing schema is an error."""
         _validate_schema(schema)
         async with engine.begin() as connection:
-            await connection.execute(CreateSchema(schema))
+            return await cls.create_in_transaction(connection, schema, config)
+
+    @classmethod
+    async def create_in_transaction(
+        cls, connection: AsyncConnection, schema: str, config: IndexConfig
+    ) -> "PostgresIndex":
+        """Create an index as part of the caller's transaction."""
+        _validate_schema(schema)
+        await connection.execute(CreateSchema(schema))
+        await connection.execute(
+            text("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+        )
+        vector_schema = (
             await connection.execute(
-                text("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+                text("""
+            SELECT n.nspname
+            FROM pg_catalog.pg_extension e
+            JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+            WHERE e.extname = 'vector'
+        """)
             )
-            vector_schema = (
-                await connection.execute(
-                    text("""
-                SELECT n.nspname
-                FROM pg_catalog.pg_extension e
-                JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
-                WHERE e.extname = 'vector'
-            """)
-                )
-            ).scalar_one()
-            index = cls(engine, schema, config, vector_schema=vector_schema)
-            await connection.run_sync(index._metadata.create_all, checkfirst=False)
-            await connection.execute(
-                index._index_config.insert().values(
-                    config=config.model_dump(mode="json")
-                )
-            )
+        ).scalar_one()
+        index = cls(connection.engine, schema, config, vector_schema=vector_schema)
+        await connection.run_sync(index._metadata.create_all, checkfirst=False)
+        await connection.execute(
+            index._index_config.insert().values(config=config.model_dump(mode="json"))
+        )
         return index
 
     @classmethod
