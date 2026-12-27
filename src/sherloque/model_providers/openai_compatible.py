@@ -1,5 +1,3 @@
-import math
-
 import httpx
 
 from .base import BaseModelProvider
@@ -54,48 +52,39 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
         normalize: bool = True,
         user: str | None = None,
     ) -> list[list[float]]:
+        """Embed ``documents`` with the configured OpenAI-compatible model."""
         if not documents:
             return []
 
+        # Float encoding is required because callers consume numeric vectors.
         payload = {
             "model": model or self.embed_model,
             "input": documents,
             "encoding_format": "float",
         }
         if dimensions is not None:
-            if type(dimensions) is not int or dimensions <= 0:
-                raise ValueError("dimensions must be a positive integer")
+            if dimensions <= 0:
+                raise ValueError("dimensions must be greater than zero")
             payload["dimensions"] = dimensions
         if user is not None:
             payload["user"] = user
 
         response = await self._post("/embeddings", payload)
+        response_data = response.json()
         try:
-            data = response.json()["data"]
-            indexed = {item["index"]: item["embedding"] for item in data}
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Invalid embeddings response") from exc
+            data = response_data["data"]
+            ordered = sorted(data, key=lambda item: item["index"])
+            vectors = [item["embedding"] for item in ordered]
+        except (KeyError, TypeError) as exc:
+            raise ValueError("Invalid OpenAI-compatible embeddings response") from exc
 
-        count = len(documents)
-        if (
-            len(data) != count
-            or len(indexed) != count
-            or any(type(i) is not int or not 0 <= i < count for i in indexed)
-        ):
-            raise ValueError("Embedding response indexes do not match inputs")
-
-        vectors = []
-        for i in range(count):
-            vector = indexed[i]
-            if not isinstance(vector, list) or not vector:
-                raise ValueError("Expected a non-empty embedding vector")
-            if dimensions is None:
-                dimensions = len(vector)
-            if len(vector) != dimensions:
-                raise ValueError("Embedding response has unexpected dimensions")
-            if any(type(v) not in (int, float) or not math.isfinite(v) for v in vector):
-                raise ValueError("Embedding values must be finite numbers")
-            vectors.append(self._l2_normalize(vector) if normalize else vector)
+        if len(vectors) != len(documents):
+            raise ValueError(
+                "OpenAI-compatible embeddings response returned "
+                f"{len(vectors)} vectors for {len(documents)} inputs"
+            )
+        if normalize:
+            vectors = [self._l2_normalize(vector) for vector in vectors]
         return vectors
 
     async def rerank(
@@ -129,7 +118,7 @@ class OpenAICompatibleModelProvider(BaseModelProvider):
             for index, document_vector in enumerate(document_vectors)
         ]
         results.sort(key=lambda item: item[1], reverse=True)
-        return results[:top_n]
+        return results if top_n is None else results[:top_n]
 
 
 __all__ = [

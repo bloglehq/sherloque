@@ -119,10 +119,8 @@ class EvaluationCheckpointTests(unittest.IsolatedAsyncioTestCase):
         async def operation():
             nonlocal attempts
             attempts += 1
-            if attempts == 1:
-                raise ValueError("Invalid embeddings response")
-            if attempts == 2:
-                raise ValueError("Invalid rerank response")
+            if attempts < 3:
+                raise ValueError("Invalid OpenRouter embeddings response")
             return "ok"
 
         async def sleep(delay: float) -> None:

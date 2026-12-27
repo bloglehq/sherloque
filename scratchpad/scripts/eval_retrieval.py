@@ -171,10 +171,11 @@ def save_evaluation_checkpoint(
 def is_transient_provider_error(exc: Exception) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in TRANSIENT_HTTP_STATUSES
-    # Some providers return an error envelope with HTTP 200.
+    # OpenRouter can return HTTP 200 with an error envelope. The provider
+    # rejects that body as invalid, so retry the request at the consumer edge.
     return isinstance(exc, ValueError) and str(exc) in {
-        "Invalid embeddings response",
-        "Invalid rerank response",
+        "Invalid OpenRouter embeddings response",
+        "Invalid OpenRouter rerank response",
     }
 
 

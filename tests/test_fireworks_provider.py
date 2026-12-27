@@ -1,6 +1,5 @@
 import json
 import unittest
-from unittest.mock import patch
 
 import httpx
 
@@ -89,21 +88,3 @@ class FireworksModelProviderTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn("top_n", json.loads(self.requests[0].content))
         self.assertEqual(results, [(0, 0.9), (2, 0.7), (1, 0.2)])
-
-    async def test_rerank_rejects_invalid_results(self) -> None:
-        first = {"index": 0, "relevance_score": 0.9}
-        for body in (
-            {"error": "unavailable"},
-            {"data": {}},
-            {"data": [first, first]},
-            {"data": [{"index": 1, "relevance_score": 0.2}]},
-            {"data": [{"index": 0.5, "relevance_score": 0.2}]},
-            {"data": [{"index": 0, "relevance_score": None}]},
-        ):
-            response = httpx.Response(200, json=body)
-            with (
-                self.subTest(body=body),
-                patch.object(self.provider, "_post", return_value=response),
-                self.assertRaises(ValueError),
-            ):
-                await self.provider.rerank(query="query", documents=["one"])

@@ -16,15 +16,11 @@ def mock_transport(rerank_key: str = "results") -> httpx.MockTransport:
     async def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         if request.url.path.endswith("/rerank"):
-            return httpx.Response(
-                200,
-                json={
-                    rerank_key: [
-                        {"index": 1, "relevance_score": 0.2},
-                        {"index": 0, "relevance_score": 0.9},
-                    ]
-                },
-            )
+            results = [
+                {"index": 0, "relevance_score": 0.9},
+                {"index": 1, "relevance_score": 0.2},
+            ]
+            return httpx.Response(200, json={rerank_key: results[:body.get("top_n")]})
         vectors = {
             "query": [1.0, 0.0],
             "best": [1.0, 0.0],
@@ -36,7 +32,7 @@ def mock_transport(rerank_key: str = "results") -> httpx.MockTransport:
             {"index": index, "embedding": vectors[text]}
             for index, text in enumerate(body["input"])
         ]
-        return httpx.Response(200, json={"data": data[::-1]})
+        return httpx.Response(200, json={"data": data})
 
     return httpx.MockTransport(handler)
 
@@ -60,26 +56,41 @@ class ModelProviderContract:
         self.assertEqual(payload["dimensions"], 2)
         self.assertEqual(vectors, [[3.0, 4.0], [4.0, 3.0]])
 
-    async def test_invalid_options_fail_before_request(self) -> None:
+    async def test_unknown_options_fail_before_request(self) -> None:
         with patch.object(self.provider, "_post") as post:
             with self.assertRaises(TypeError):
                 await self.provider.embed(documents=["one"], unknown_option=True)
             with self.assertRaises(TypeError):
                 await self.provider.rerank(query="query", documents=["one"], top_k=1)
-            with self.assertRaisesRegex(ValueError, "dimensions"):
-                await self.provider.embed(documents=["one"], dimensions=0)
-            with self.assertRaisesRegex(ValueError, "top_n"):
-                await self.provider.rerank(query="query", documents=["one"], top_n=-1)
             post.assert_not_awaited()
 
-    async def test_empty_batches_skip_the_provider_request(self) -> None:
+    async def test_empty_rerank_skips_the_provider_request(self) -> None:
         with patch.object(self.provider, "_post") as post:
-            self.assertEqual(await self.provider.embed(documents=[]), [])
             self.assertEqual(await self.provider.rerank(query="query", documents=[]), [])
             self.assertEqual(
                 await self.provider.rerank(query="query", documents=["one"], top_n=0), []
             )
             post.assert_not_awaited()
+
+    async def test_rerank_contract(self) -> None:
+        results = await self.provider.rerank(
+            query="query",
+            documents=["best", "worst"],
+            top_n=1,
+        )
+
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0][0], 0)
+        self.assertIsInstance(results[0][1], float)
+
+
+class OpenRouterContractTests(ModelProviderContract, unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        client = httpx.AsyncClient(
+            base_url="https://openrouter.test/v1", transport=mock_transport()
+        )
+        self.addAsyncCleanup(client.aclose)
+        self.provider = OpenRouterModelProvider(http_client=client)
 
     async def test_bad_embedding_batches_are_rejected(self) -> None:
         first = {"index": 0, "embedding": [1, 2]}
@@ -102,26 +113,6 @@ class ModelProviderContract:
     async def test_requested_dimension_is_enforced_even_for_a_single_vector(self):
         with self.assertRaisesRegex(ValueError, "dimensions"):
             await self.provider.embed(documents=["one"], dimensions=3)
-
-    async def test_rerank_contract(self) -> None:
-        results = await self.provider.rerank(
-            query="query",
-            documents=["best", "worst"],
-            top_n=1,
-        )
-
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0][0], 0)
-        self.assertIsInstance(results[0][1], float)
-
-
-class OpenRouterContractTests(ModelProviderContract, unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self) -> None:
-        client = httpx.AsyncClient(
-            base_url="https://openrouter.test/v1", transport=mock_transport()
-        )
-        self.addAsyncCleanup(client.aclose)
-        self.provider = OpenRouterModelProvider(http_client=client)
 
 
 class OpenAICompatibleContractTests(

@@ -53,7 +53,7 @@ class BaseModelProvider(ABC):
         normalize: bool = True,
         user: str | None = None,
     ) -> list[list[float]]:
-        """Return one vector per input, in order, using the requested model and width."""
+        raise NotImplementedError
 
     @abstractmethod
     async def rerank(
@@ -63,7 +63,7 @@ class BaseModelProvider(ABC):
         documents: list[str],
         top_n: int | None = None,
     ) -> list[tuple[int, float]]:
-        """Return original document indexes and scores in descending score order."""
+        raise NotImplementedError
 
 
 __all__ = [

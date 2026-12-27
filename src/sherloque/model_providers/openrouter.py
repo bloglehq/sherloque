@@ -1,5 +1,3 @@
-import math
-
 import httpx
 
 from .base import BaseModelProvider
@@ -50,21 +48,21 @@ class OpenRouterModelProvider(BaseModelProvider):
         user: str | None = None,
         encoding_format: str = "float",
     ) -> list[list[float]]:
+        if not documents:
+            return []
+        if dimensions is not None and dimensions <= 0:
+            raise ValueError("dimensions must be greater than zero")
         if encoding_format != "float":
             raise ValueError(
                 "Sherloque's numeric embedding interface requires float encoding"
             )
-        if not documents:
-            return []
 
         payload = {
             "model": model or self.embed_model,
             "input": documents,
-            "encoding_format": "float",
+            "encoding_format": encoding_format,
         }
         if dimensions is not None:
-            if type(dimensions) is not int or dimensions <= 0:
-                raise ValueError("dimensions must be a positive integer")
             payload["dimensions"] = dimensions
         if user is not None:
             payload["user"] = user
@@ -72,30 +70,31 @@ class OpenRouterModelProvider(BaseModelProvider):
         response = await self._post("/embeddings", payload)
         try:
             data = response.json()["data"]
-            indexed = {item["index"]: item["embedding"] for item in data}
+            indexed_vectors = {
+                int(item["index"]): [float(value) for value in item["embedding"]]
+                for item in data
+            }
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Invalid embeddings response") from exc
+            raise ValueError("Invalid OpenRouter embeddings response") from exc
 
-        count = len(documents)
-        if (
-            len(data) != count
-            or len(indexed) != count
-            or any(type(i) is not int or not 0 <= i < count for i in indexed)
-        ):
-            raise ValueError("Embedding response indexes do not match inputs")
+        expected_indexes = set(range(len(documents)))
+        if len(data) != len(documents) or set(indexed_vectors) != expected_indexes:
+            raise ValueError(
+                "OpenRouter embeddings response indexes do not match inputs"
+            )
 
-        vectors = []
-        for i in range(count):
-            vector = indexed[i]
-            if not isinstance(vector, list) or not vector:
-                raise ValueError("Expected a non-empty embedding vector")
-            if dimensions is None:
-                dimensions = len(vector)
-            if len(vector) != dimensions:
-                raise ValueError("Embedding response has unexpected dimensions")
-            if any(type(v) not in (int, float) or not math.isfinite(v) for v in vector):
-                raise ValueError("Embedding values must be finite numbers")
-            vectors.append(self._l2_normalize(vector) if normalize else vector)
+        vectors = [indexed_vectors[index] for index in range(len(documents))]
+        vector_lengths = {len(vector) for vector in vectors}
+        if len(vector_lengths) != 1:
+            raise ValueError(
+                "OpenRouter embeddings response has inconsistent dimensions"
+            )
+        if dimensions is not None and vector_lengths != {dimensions}:
+            raise ValueError(
+                "OpenRouter embeddings response does not match requested dimensions"
+            )
+        if normalize:
+            vectors = [self._l2_normalize(vector) for vector in vectors]
         return vectors
 
     async def rerank(
@@ -120,27 +119,21 @@ class OpenRouterModelProvider(BaseModelProvider):
 
         response = await self._post("/rerank", payload)
         try:
-            items = response.json()["results"]
+            raw_results = response.json()["results"]
+            results = [
+                (int(item["index"]), float(item["relevance_score"]))
+                for item in raw_results
+            ]
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("Invalid rerank response") from exc
-        if not isinstance(items, list):
-            raise ValueError("Invalid rerank response")
+            raise ValueError("Invalid OpenRouter rerank response") from exc
 
-        scores = {}
-        for item in items:
-            if not isinstance(item, dict):
-                raise ValueError("Invalid rerank response")
-            index = item.get("index")
-            score = item.get("relevance_score")
-            if type(index) is not int or not 0 <= index < len(documents):
-                raise ValueError("Rerank response contains an invalid index")
-            if index in scores:
-                raise ValueError("Rerank response contains duplicate indexes")
-            if type(score) not in (int, float) or not math.isfinite(score):
-                raise ValueError("Rerank response contains an invalid score")
-            scores[index] = float(score)
+        if any(index < 0 or index >= len(documents) for index, _ in results):
+            raise ValueError("OpenRouter rerank response contains an invalid index")
+        if len({index for index, _ in results}) != len(results):
+            raise ValueError("OpenRouter rerank response contains duplicate indexes")
 
-        return sorted(scores.items(), key=lambda item: item[1], reverse=True)[:top_n]
+        results.sort(key=lambda item: item[1], reverse=True)
+        return results
 
 
 __all__ = ["OpenRouterModelProvider"]
