@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sherloque import IndexConfig, Sherloque
 from sherloque.config import Settings
 from sherloque.document import Document
-from sherloque.embed import BaseEmbedder, QwenEmbedder
+from sherloque.embed import BaseEmbedder, Embedder
 from sherloque.fuse import BordaCountFusion, ReciprocalRankFusion
 from sherloque.metadata_filtering import (
     InvalidMetadataFilterError,
@@ -201,7 +201,7 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(s.fuser, ReciprocalRankFusion)
         self.assertIs(bm25.index, s.index)
         self.assertIs(vector.index, s.index)
-        self.assertIsInstance(vector.embedder, QwenEmbedder)
+        self.assertIsInstance(vector.embedder, Embedder)
         self.assertIs(vector.embedder.config, s.index.config.embedding)
         self.assertIs(vector.embedder.provider, provider)
         (reranker,) = s.rerankers
@@ -210,6 +210,24 @@ class SherloqueFromSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(reranker.model_client, provider)
         self.assertIs(s.index, self.open.return_value)
         self.open.assert_awaited_once_with(engine=engine, schema="docs")
+
+    async def test_search_prefix_override_only_reaches_vector_retrieval(self) -> None:
+        provider = AsyncMock()
+        provider.embed.return_value = [[0.1]]
+        provider.rerank.return_value = [(0, 1.0)]
+        search = await Sherloque.from_settings(
+            schema="docs", engine=MagicMock(), model_provider=provider
+        )
+        bm25, vector = search.retrievers
+        bm25.retrieve = AsyncMock(return_value=[Document(id="a", text="Recipe")])
+        search.index.retrieve_vector = AsyncMock(return_value=[])
+
+        await search.search(query="bread", limit=1, query_prefix="recipe: ")
+
+        bm25.retrieve.assert_awaited_once_with(query="bread", where=None)
+        self.assertEqual(provider.embed.await_args.kwargs["documents"], ["recipe: bread"])
+        provider.rerank.assert_awaited_once_with(query="bread", documents=["Recipe"])
+        self.assertIs(vector.embedder.config, search.index.config.embedding)
 
     async def test_builds_the_provider_from_settings(self) -> None:
         settings = Settings(
@@ -340,7 +358,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock()
-        embedder = QwenEmbedder(
+        embedder = Embedder(
             config=self.index.config.require_embedding(), provider=provider
         )
         fuser = MagicMock()
@@ -380,7 +398,7 @@ class SherloqueCompositionTests(unittest.IsolatedAsyncioTestCase):
         provider = MagicMock()
         provider.embed = AsyncMock(return_value=[[0.1]])
         provider.rerank = AsyncMock(return_value=[(2, 0.95), (0, 0.5), (1, 0.1)])
-        embedder = QwenEmbedder(
+        embedder = Embedder(
             config=self.index.config.require_embedding(), provider=provider
         )
         search = Sherloque(

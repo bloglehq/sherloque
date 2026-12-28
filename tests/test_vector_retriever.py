@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy import text
 
 from sherloque.document import Document
-from sherloque.embed import BaseEmbedder, EmbeddingConfig, QwenEmbedder
+from sherloque.embed import BaseEmbedder, Embedder, EmbeddingConfig
 from sherloque.index import IndexConfig, PostgresIndex
 from sherloque.retrieve import RetrieverConfig, VectorRetriever
 from tests.database import EMBED_DIM, HYBRID, DatabaseTestCase
@@ -25,7 +25,12 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         self.embedder.embed_query.assert_not_awaited()
 
     def test_rejects_incompatible_embedder_before_embedding(self):
-        for field, value in (("model", "other"), ("dim", 2), ("normalize", False)):
+        for field, value in (
+            ("model", "other"),
+            ("dim", 2),
+            ("normalize", False),
+            ("document_prefix", "passage: "),
+        ):
             with self.subTest(field=field):
                 self.embedder.config = HYBRID.require_embedding().model_copy(
                     update={field: value}
@@ -41,9 +46,7 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         index = AsyncMock(config=config)
         model = AsyncMock()
         model.embed.return_value = [[1, 0]]
-        embedder = QwenEmbedder(
-            config=config.require_embedding(), provider=model, instruction=""
-        )
+        embedder = Embedder(config=config.require_embedding(), provider=model)
         await VectorRetriever(index, RetrieverConfig(), embedder).retrieve(query="raw")
         model.embed.assert_awaited_once_with(
             documents=["raw"], model="custom", dimensions=2, normalize=False
@@ -58,6 +61,14 @@ class VectorRetrieverUnitTests(unittest.IsolatedAsyncioTestCase):
         self.index.retrieve_vector.assert_awaited_once_with(
             query_embedding=self.vector, top_k=10, where=None
         )
+
+    async def test_query_prefix_override_keeps_the_index_config(self) -> None:
+        retriever = VectorRetriever(self.index, RetrieverConfig(), self.embedder)
+
+        await retriever.retrieve(query="banana bread", query_prefix="")
+
+        self.embedder.embed_query.assert_awaited_once_with("banana bread", query_prefix="")
+        self.assertIs(self.embedder.config, self.index.config.embedding)
 
     async def test_custom_embedder_needs_no_provider(self) -> None:
         class LocalEmbedder(BaseEmbedder):
@@ -119,7 +130,7 @@ class VectorRetrieverIntegrationTests(DatabaseTestCase):
         root_half = math.sqrt(0.5)
         self.query_vector = [1.0] + [0.0] * (EMBED_DIM - 1)
         provider = MagicMock(embed=AsyncMock(return_value=[self.query_vector]))
-        embedder = QwenEmbedder(
+        embedder = Embedder(
             config=self.index.config.require_embedding(), provider=provider
         )
         self.retriever = VectorRetriever(self.index, RetrieverConfig(), embedder)

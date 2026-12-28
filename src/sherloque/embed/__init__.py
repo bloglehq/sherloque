@@ -1,4 +1,4 @@
 from .base import BaseEmbedder, EmbeddingConfig
-from .qwen import QwenEmbedder
+from .embedder import Embedder
 
-__all__ = ["BaseEmbedder", "EmbeddingConfig", "QwenEmbedder"]
+__all__ = ["BaseEmbedder", "Embedder", "EmbeddingConfig"]

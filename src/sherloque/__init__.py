@@ -4,7 +4,7 @@ from sherloque.document import Document
 
 from .config import Settings, get_async_engine, get_settings
 from .crawler import *
-from .embed import BaseEmbedder, EmbeddingConfig, QwenEmbedder
+from .embed import Embedder, EmbeddingConfig
 from .fuse import FusionStrategy, ReciprocalRankFusion
 from .index import IndexConfig, PostgresIndex
 from .metadata_filtering import parse_metadata_filter
@@ -21,9 +21,9 @@ from .retrieve import (
 
 
 def default_embedder(
-    *, config: EmbeddingConfig, provider: BaseModelProvider
-) -> BaseEmbedder:
-    return QwenEmbedder(config=config, provider=provider)
+    *, provider: BaseModelProvider, config: EmbeddingConfig = EmbeddingConfig.qwen3()
+) -> Embedder:
+    return Embedder(config=config, provider=provider)
 
 
 def default_fuser() -> FusionStrategy:
@@ -63,8 +63,8 @@ class Sherloque:
     ) -> "Sherloque":
         """Open an index with BM25 and reciprocal rank fusion.
 
-        Indexes with embeddings use Qwen's query prefix for vector search
-        and also enable cross-encoder reranking.
+        Indexes with embeddings enable vector search and cross-encoder reranking.
+        The embedder uses the model and prefixes stored in the index.
         Pass components directly to Sherloque() for a custom pipeline.
         """
         engine = engine or get_async_engine()
@@ -87,10 +87,24 @@ class Sherloque:
             rerankers=rerankers,
         )
 
-    async def search(self, *, query: str, limit: int, where: dict | None = None):
+    async def search(
+        self,
+        *,
+        query: str,
+        limit: int,
+        where: dict | None = None,
+        query_prefix: str | None = None,
+    ):
+        """Search the index, optionally overriding the vector query prefix.
+
+        Pass an empty string to embed the raw query. Lexical retrieval and
+        reranking always use the original query.
+        """
         assert limit > 0, "`limit` has to be >0"
 
-        fused_candidates = await self.retrieve(query=query, where=where)
+        fused_candidates = await self.retrieve(
+            query=query, where=where, query_prefix=query_prefix
+        )
         return await self.rank(
             query=query,
             documents=fused_candidates,
@@ -108,14 +122,24 @@ class Sherloque:
         return ranked[:limit]
 
     async def retrieve(
-        self, *, query: str, where: dict | None = None
+        self,
+        *,
+        query: str,
+        where: dict | None = None,
+        query_prefix: str | None = None,
     ) -> list[Document]:
         """Return the fused results before reranking and the final result limit."""
-        results = await self.retrieve_raw(query=query, where=where)
+        results = await self.retrieve_raw(
+            query=query, where=where, query_prefix=query_prefix
+        )
         return self.fuser.fuse(results)
 
     async def retrieve_raw(
-        self, *, query: str, where: dict | None = None
+        self,
+        *,
+        query: str,
+        where: dict | None = None,
+        query_prefix: str | None = None,
     ) -> list[RetrievalResult]:
         """Return one result per enabled retriever, in configured order, before fusion.
 
@@ -128,12 +152,18 @@ class Sherloque:
             weight = retriever.config.weight
             if weight == 0:
                 continue
-            documents = await retriever.retrieve(query=query, where=parsed_where)
+            if query_prefix is not None and isinstance(retriever, VectorRetriever):
+                documents = await retriever.retrieve(
+                    query=query, where=parsed_where, query_prefix=query_prefix
+                )
+            else:
+                documents = await retriever.retrieve(query=query, where=parsed_where)
             results.append(RetrievalResult(documents, weight))
         return results
 
 
 __all__ = [
+    "Embedder",
     "EmbeddingConfig",
     "IndexConfig",
     "PostgresIndex",

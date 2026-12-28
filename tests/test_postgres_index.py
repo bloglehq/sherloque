@@ -524,7 +524,15 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await index.retrieve_vector([1.0], 1)
 
     async def test_reopen_custom_config_on_fresh_engine(self):
-        config = IndexConfig(embedding=EmbeddingConfig(model="custom", dim=2, normalize=False))
+        config = IndexConfig(
+            embedding=EmbeddingConfig(
+                model="custom",
+                dim=2,
+                normalize=False,
+                query_prefix="query: ",
+                document_prefix="passage: ",
+            )
+        )
         index = await PostgresIndex.create(self.engine, self.schemas[0], config)
         async with self.engine.begin() as conn:
             await conn.execute(index._document.insert().values(
@@ -537,6 +545,18 @@ class PostgresIndexIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await opened.retrieve_vector([1, 0], 1))[0].title, "a")
         with self.assertRaisesRegex(ValueError, "dimension"):
             await opened.retrieve_vector([1], 1)
+
+    async def test_reopen_qwen_index_created_before_prefixes_were_stored(self):
+        await self.create_index()
+        legacy = {"model": "qwen/qwen3-embedding-4b", "dim": EMBED_DIM, "normalize": True}
+        async with self.engine.begin() as conn:
+            await conn.execute(
+                self.index._index_config.update().values(config={"embedding": legacy})
+            )
+
+        opened = await PostgresIndex.open(self.engine, self.index.schema)
+
+        self.assertEqual(opened.config.embedding, EmbeddingConfig.qwen3())
 
     async def test_missing_or_unrelated_schema(self):
         schema = self.schemas[0]

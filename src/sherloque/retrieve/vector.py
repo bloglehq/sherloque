@@ -23,11 +23,17 @@ class VectorRetriever(BaseRetriever):
         self,
         *,
         query: str,
+        query_prefix: str | None = None,
         top_k: int | None = None,
         where: MetadataFilterTreeNode | None = None,
     ) -> list[Document]:
         top_k = self.config.top_k if top_k is None else top_k
-        query_embedding = await self.embedder.embed_query(query)
+        if query_prefix is None:
+            query_embedding = await self.embedder.embed_query(query)
+        else:
+            query_embedding = await self.embedder.embed_query(
+                query, query_prefix=query_prefix
+            )
         return await self.index.retrieve_vector(
             query_embedding=query_embedding, top_k=top_k, where=where
         )
